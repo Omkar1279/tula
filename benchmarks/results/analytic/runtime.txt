@@ -1,0 +1,226 @@
+Cluster time factors against the 2-worker cluster (benchmarks/results/cluster-speed-n2.json), used only by the
+normalized columns: narrow 4w 1.274, 6w 1.304; shuffle 4w 1.256, 6w 1.249; skewed 4w 1.285, 6w 1.280
+
+1. One log's numbers. W = sum of executor run time less the first-wave excess F; s = executors x cores per worker;
+   B = T0 - W/(s N0). Medians per job and worker count; B' = T0 - (W + F)/(s N0) >= 0 is the slot-capacity check.
+   grid_narrow   2w  T0   44.6 s  W   164 task-s  F   29  B   23.4 s ( 53% of T0)  B'   19.9  (min  18.1)  driver U 13.9
+   grid_narrow   4w  T0   39.0 s  W   201 task-s  F   71  B   25.5 s ( 65% of T0)  B'   22.3  (min  19.5)  driver U 13.9
+   grid_narrow   6w  T0   35.5 s  W   234 task-s  F   84  B   25.2 s ( 71% of T0)  B'   22.3  (min  20.4)  driver U 13.3
+   grid_shuffle  2w  T0   64.2 s  W   272 task-s  F   45  B   28.2 s ( 44% of T0)  B'   24.1  (min  21.4)  driver U 15.2
+   grid_shuffle  4w  T0   55.0 s  W   354 task-s  F  103  B   32.5 s ( 59% of T0)  B'   26.3  (min  25.0)  driver U 15.4
+   grid_shuffle  6w  T0   47.9 s  W   352 task-s  F  168  B   32.1 s ( 67% of T0)  B'   26.3  (min  23.5)  driver U 14.6
+   grid_skewed   2w  T0  125.8 s  W   265 task-s  F   47  B   90.9 s ( 72% of T0)  B'   87.3  (min  80.3)  driver U 15.7
+   grid_skewed   4w  T0  134.9 s  W   346 task-s  F   66  B  113.5 s ( 84% of T0)  B'  107.9  (min  97.3)  driver U 15.4
+   grid_skewed   6w  T0  119.4 s  W   332 task-s  F   96  B  108.2 s ( 91% of T0)  B'  101.3  (min 100.4)  driver U 14.4
+   runs failing the slot-capacity check: 0 of 81; refused by model.two_number: 0
+
+2. Is W conserved? Medians of 3 runs, against the 2-worker cluster at the same job and partition size, as measured |
+   divided by the cluster time factor. Task counts, fetch wait and GC as measured.
+   grid_narrow    32 MB 2w  W 1.00|1.00  W+F 1.00|1.00  cpu 1.00|1.00  F per slot  1.4 s  tasks  98  gc  3.7 s  longest fetch wait 0.000 s
+   grid_narrow    32 MB 4w  W 1.38|1.08  W+F 1.44|1.13  cpu 1.42|1.12  F per slot  1.5 s  tasks  98  gc  6.2 s  longest fetch wait 0.000 s
+   grid_narrow    32 MB 6w  W 1.61|1.23  W+F 1.73|1.32  cpu 1.71|1.32  F per slot  1.6 s  tasks  98  gc  7.7 s  longest fetch wait 0.000 s
+   grid_narrow    64 MB 2w  W 1.00|1.00  W+F 1.00|1.00  cpu 1.00|1.00  F per slot  3.6 s  tasks  50  gc  3.8 s  longest fetch wait 0.000 s
+   grid_narrow    64 MB 4w  W 1.23|0.96  W+F 1.37|1.07  cpu 1.37|1.07  F per slot  4.4 s  tasks  50  gc  5.9 s  longest fetch wait 0.000 s
+   grid_narrow    64 MB 6w  W 1.43|1.10  W+F 1.62|1.24  cpu 1.60|1.23  F per slot  3.5 s  tasks  50  gc  7.5 s  longest fetch wait 0.000 s
+   grid_narrow   128 MB 2w  W 1.00|1.00  W+F 1.00|1.00  cpu 1.00|1.00  F per slot  7.0 s  tasks  34  gc  3.3 s  longest fetch wait 0.000 s
+   grid_narrow   128 MB 4w  W 1.07|0.84  W+F 1.53|1.20  cpu 1.53|1.20  F per slot  8.9 s  tasks  34  gc  5.5 s  longest fetch wait 0.000 s
+   grid_narrow   128 MB 6w  W 1.12|0.86  W+F 1.78|1.36  cpu 1.71|1.31  F per slot  7.5 s  tasks  34  gc  7.0 s  longest fetch wait 0.000 s
+   grid_shuffle   32 MB 2w  W 1.00|1.00  W+F 1.00|1.00  cpu 1.00|1.00  F per slot  1.9 s  tasks 182  gc  3.0 s  longest fetch wait 0.004 s
+   grid_shuffle   32 MB 4w  W 1.31|1.04  W+F 1.42|1.13  cpu 1.31|1.05  F per slot  3.2 s  tasks 182  gc  5.6 s  longest fetch wait 0.012 s
+   grid_shuffle   32 MB 6w  W 1.42|1.14  W+F 1.64|1.31  cpu 1.43|1.14  F per slot  4.0 s  tasks 182  gc  7.4 s  longest fetch wait 0.014 s
+   grid_shuffle   64 MB 2w  W 1.00|1.00  W+F 1.00|1.00  cpu 1.00|1.00  F per slot  5.6 s  tasks  95  gc  2.6 s  longest fetch wait 0.002 s
+   grid_shuffle   64 MB 4w  W 1.27|1.01  W+F 1.44|1.15  cpu 1.30|1.03  F per slot  6.5 s  tasks  95  gc  5.6 s  longest fetch wait 0.003 s
+   grid_shuffle   64 MB 6w  W 1.30|1.04  W+F 1.64|1.32  cpu 1.40|1.12  F per slot  7.0 s  tasks  95  gc  7.7 s  longest fetch wait 0.004 s
+   grid_shuffle  128 MB 2w  W 1.00|1.00  W+F 1.00|1.00  cpu 1.00|1.00  F per slot  8.9 s  tasks  61  gc  2.9 s  longest fetch wait 0.000 s
+   grid_shuffle  128 MB 4w  W 1.31|1.05  W+F 1.45|1.15  cpu 1.30|1.04  F per slot  8.6 s  tasks  61  gc  6.5 s  longest fetch wait 0.003 s
+   grid_shuffle  128 MB 6w  W 1.17|0.94  W+F 1.53|1.22  cpu 1.34|1.08  F per slot  8.0 s  tasks  61  gc  7.2 s  longest fetch wait 0.001 s
+   grid_skewed    32 MB 2w  W 1.00|1.00  W+F 1.00|1.00  cpu 1.00|1.00  F per slot  3.2 s  tasks 129  gc  3.2 s  longest fetch wait 0.002 s
+   grid_skewed    32 MB 4w  W 1.28|1.00  W+F 1.36|1.06  cpu 1.25|0.97  F per slot  3.6 s  tasks 129  gc  6.0 s  longest fetch wait 0.006 s
+   grid_skewed    32 MB 6w  W 1.56|1.21  W+F 1.52|1.19  cpu 1.34|1.05  F per slot  1.2 s  tasks 129  gc  6.9 s  longest fetch wait 0.002 s
+   grid_skewed    64 MB 2w  W 1.00|1.00  W+F 1.00|1.00  cpu 1.00|1.00  F per slot  5.8 s  tasks  71  gc  2.8 s  longest fetch wait 0.002 s
+   grid_skewed    64 MB 4w  W 1.31|1.02  W+F 1.34|1.04  cpu 1.25|0.98  F per slot  4.1 s  tasks  71  gc  5.5 s  longest fetch wait 0.001 s
+   grid_skewed    64 MB 6w  W 1.26|0.98  W+F 1.37|1.07  cpu 1.26|0.98  F per slot  4.0 s  tasks  71  gc  5.6 s  longest fetch wait 0.000 s
+   grid_skewed   128 MB 2w  W 1.00|1.00  W+F 1.00|1.00  cpu 1.00|1.00  F per slot  7.8 s  tasks  50  gc  3.1 s  longest fetch wait 0.001 s
+   grid_skewed   128 MB 4w  W 1.05|0.82  W+F 1.24|0.97  cpu 1.16|0.90  F per slot  7.6 s  tasks  50  gc  5.4 s  longest fetch wait 0.000 s
+   grid_skewed   128 MB 6w  W 1.03|0.80  W+F 1.32|1.03  cpu 1.16|0.91  F per slot  6.3 s  tasks  50  gc  6.2 s  longest fetch wait 0.000 s
+   W at 4-6 workers against 2: 1.03-1.61 as measured, 0.80-1.23 normalized (median 1.02)
+
+3. What B is made of: B = U + warm-up latency + longest-task excess + other stage time - stage overlap (seconds,
+   medians). Warm-up latency: each stage's F over its first-wave tasks. Longest-task excess: max(0, L - W/P - warm-up).
+   grid_narrow   2w  B   23.4 = U 13.9 + warm-up  3.6 + longest-task   1.6 + other   4.1 - overlap  0.0   B normalized   23.4   task time in stages with fewer tasks than slots   1%
+   grid_narrow   4w  B   25.5 = U 13.9 + warm-up  4.4 + longest-task   2.0 + other   5.9 - overlap  0.0   B normalized   20.0   task time in stages with fewer tasks than slots   1%
+   grid_narrow   6w  B   25.2 = U 13.3 + warm-up  3.5 + longest-task   3.4 + other   5.5 - overlap  0.0   B normalized   19.3   task time in stages with fewer tasks than slots   1%
+   grid_shuffle  2w  B   28.2 = U 15.2 + warm-up  5.6 + longest-task   3.3 + other   8.9 - overlap  4.0   B normalized   28.2   task time in stages with fewer tasks than slots   1%
+   grid_shuffle  4w  B   32.5 = U 15.4 + warm-up  6.6 + longest-task   5.8 + other  10.8 - overlap  5.7   B normalized   25.9   task time in stages with fewer tasks than slots   7%
+   grid_shuffle  6w  B   32.1 = U 14.6 + warm-up  7.0 + longest-task   8.2 + other   9.8 - overlap  5.8   B normalized   25.7   task time in stages with fewer tasks than slots   6%
+   grid_skewed   2w  B   90.9 = U 15.7 + warm-up  5.8 + longest-task  63.1 + other  11.9 - overlap  3.9   B normalized   90.9   task time in stages with fewer tasks than slots   1%
+   grid_skewed   4w  B  113.5 = U 15.4 + warm-up  4.1 + longest-task  87.6 + other   9.1 - overlap  5.8   B normalized   88.3   task time in stages with fewer tasks than slots  38%
+   grid_skewed   6w  B  108.2 = U 14.4 + warm-up  4.2 + longest-task  85.6 + other   7.2 - overlap  5.5   B normalized   84.5   task time in stages with fewer tasks than slots  35%
+
+4. Candidate forecasts: two_number's point and range end, and variants with one more variable measured from the
+   same log, each benchmark-only. 'existing' is model.estimate with the bundled delta and n2 gamma, fitted on this grid.
+
+5. Raw errors (as measured), per job and direction: pairs, MAPE, signed mean, worst error and its runs
+   inverse               grid_narrow   6->4  n 27  MAPE 38.4%  signed +38.4%  worst +58.6% (application_1797605853235_0026 -> application_1797602894442_0023)
+   inverse               grid_narrow   6->2  n 27  MAPE 147.4%  signed +147.4%  worst +191.7% (application_1797605853235_0026 -> application_1797602982778_0004)
+   inverse               grid_narrow   4->2  n 27  MAPE 78.8%  signed +78.8%  worst +93.6% (application_1797602894442_0020 -> application_1797602982778_0003)
+   inverse               grid_narrow   4->6  n 27  MAPE 27.6%  signed -27.6%  worst -37.0% (application_1797602894442_0023 -> application_1797605853235_0026)
+   inverse               grid_narrow   2->4  n 27  MAPE 43.9%  signed -43.9%  worst -48.3% (application_1797602982778_0003 -> application_1797602894442_0020)
+   inverse               grid_narrow   2->6  n 27  MAPE 59.4%  signed -59.4%  worst -65.7% (application_1797602982778_0004 -> application_1797605853235_0026)
+   inverse               grid_shuffle  6->4  n 27  MAPE 29.6%  signed +29.6%  worst +37.5% (application_1797605853235_0012 -> application_1797602894442_0005)
+   inverse               grid_shuffle  6->2  n 27  MAPE 125.4%  signed +125.4%  worst +145.5% (application_1797605853235_0012 -> application_1797602982778_0010)
+   inverse               grid_shuffle  4->2  n 27  MAPE 74.3%  signed +74.3%  worst +99.2% (application_1797602894442_0016 -> application_1797602982778_0010)
+   inverse               grid_shuffle  4->6  n 27  MAPE 22.7%  signed -22.7%  worst -27.3% (application_1797602894442_0005 -> application_1797605853235_0012)
+   inverse               grid_shuffle  2->4  n 27  MAPE 42.5%  signed -42.5%  worst -49.8% (application_1797602982778_0010 -> application_1797602894442_0016)
+   inverse               grid_shuffle  2->6  n 27  MAPE 55.6%  signed -55.6%  worst -59.3% (application_1797602982778_0010 -> application_1797605853235_0012)
+   inverse               grid_skewed   6->4  n 27  MAPE 40.1%  signed +40.1%  worst +64.6% (application_1797605853235_0007 -> application_1797602894442_0006)
+   inverse               grid_skewed   6->2  n 27  MAPE 195.5%  signed +195.5%  worst +253.2% (application_1797605853235_0007 -> application_1797602982778_0015)
+   inverse               grid_skewed   4->2  n 27  MAPE 111.4%  signed +111.4%  worst +138.0% (application_1797602894442_0025 -> application_1797602982778_0019)
+   inverse               grid_skewed   4->6  n 27  MAPE 28.2%  signed -28.2%  worst -39.2% (application_1797602894442_0006 -> application_1797605853235_0007)
+   inverse               grid_skewed   2->4  n 27  MAPE 52.4%  signed -52.4%  worst -58.0% (application_1797602982778_0019 -> application_1797602894442_0025)
+   inverse               grid_skewed   2->6  n 27  MAPE 65.9%  signed -65.9%  worst -71.7% (application_1797602982778_0015 -> application_1797605853235_0007)
+   two-number point      grid_narrow   6->4  n 27  MAPE  5.8%  signed  +3.8%  worst +19.0% (application_1797605853235_0026 -> application_1797602894442_0023)
+   two-number point      grid_narrow   6->2  n 27  MAPE 24.0%  signed +23.7%  worst +46.1% (application_1797605853235_0026 -> application_1797602982778_0004)
+   two-number point      grid_narrow   4->2  n 27  MAPE 17.1%  signed +17.1%  worst +31.4% (application_1797602894442_0015 -> application_1797602982778_0024)
+   two-number point      grid_narrow   4->6  n 27  MAPE  4.9%  signed  -2.6%  worst -15.7% (application_1797602894442_0023 -> application_1797605853235_0026)
+   two-number point      grid_narrow   2->4  n 27  MAPE 13.0%  signed -12.8%  worst -21.5% (application_1797602982778_0024 -> application_1797602894442_0015)
+   two-number point      grid_narrow   2->6  n 27  MAPE 14.6%  signed -14.4%  worst -28.8% (application_1797602982778_0004 -> application_1797605853235_0026)
+   two-number point      grid_shuffle  6->4  n 27  MAPE  4.4%  signed  -0.0%  worst -14.8% (application_1797605853235_0023 -> application_1797602894442_0016)
+   two-number point      grid_shuffle  6->2  n 27  MAPE 22.1%  signed +22.1%  worst +35.2% (application_1797605853235_0002 -> application_1797602982778_0005)
+   two-number point      grid_shuffle  4->2  n 27  MAPE 22.6%  signed +22.6%  worst +35.3% (application_1797602894442_0016 -> application_1797602982778_0010)
+   two-number point      grid_shuffle  4->6  n 27  MAPE  4.1%  signed  +0.2%  worst +15.5% (application_1797602894442_0016 -> application_1797605853235_0023)
+   two-number point      grid_shuffle  2->4  n 27  MAPE 16.2%  signed -16.2%  worst -23.8% (application_1797602982778_0006 -> application_1797602894442_0016)
+   two-number point      grid_shuffle  2->6  n 27  MAPE 15.0%  signed -15.0%  worst -21.3% (application_1797602982778_0005 -> application_1797605853235_0002)
+   two-number point      grid_skewed   6->4  n 27  MAPE  6.7%  signed  -1.1%  worst +17.2% (application_1797605853235_0007 -> application_1797602894442_0006)
+   two-number point      grid_skewed   6->2  n 27  MAPE 21.7%  signed +21.7%  worst +49.8% (application_1797605853235_0007 -> application_1797602982778_0015)
+   two-number point      grid_skewed   4->2  n 27  MAPE 22.3%  signed +22.2%  worst +38.5% (application_1797602894442_0025 -> application_1797602982778_0019)
+   two-number point      grid_skewed   4->6  n 27  MAPE  6.7%  signed  +2.1%  worst -14.2% (application_1797602894442_0006 -> application_1797605853235_0007)
+   two-number point      grid_skewed   2->4  n 27  MAPE 17.7%  signed -17.6%  worst -27.6% (application_1797602982778_0019 -> application_1797602894442_0025)
+   two-number point      grid_skewed   2->6  n 27  MAPE 16.1%  signed -16.1%  worst -32.3% (application_1797602982778_0015 -> application_1797605853235_0007)
+   two-number range end  grid_narrow   6->4  n 27  MAPE  9.4%  signed  +9.4%  worst +23.7% (application_1797605853235_0026 -> application_1797602894442_0023)
+   two-number range end  grid_narrow   6->2  n 27  MAPE 43.7%  signed +43.7%  worst +63.4% (application_1797605853235_0026 -> application_1797602982778_0004)
+   two-number range end  grid_narrow   4->2  n 27  MAPE 28.6%  signed +28.6%  worst +38.7% (application_1797602894442_0020 -> application_1797602982778_0003)
+   two-number range end  grid_narrow   4->6  n 27  MAPE  4.9%  signed  -2.6%  worst -15.7% (application_1797602894442_0023 -> application_1797605853235_0026)
+   two-number range end  grid_narrow   2->4  n 27  MAPE 13.0%  signed -12.8%  worst -21.5% (application_1797602982778_0024 -> application_1797602894442_0015)
+   two-number range end  grid_narrow   2->6  n 27  MAPE 14.6%  signed -14.4%  worst -28.8% (application_1797602982778_0004 -> application_1797605853235_0026)
+   two-number range end  grid_shuffle  6->4  n 27  MAPE  6.6%  signed  +5.6%  worst +12.4% (application_1797605853235_0002 -> application_1797602894442_0008)
+   two-number range end  grid_shuffle  6->2  n 27  MAPE 41.7%  signed +41.7%  worst +50.3% (application_1797605853235_0028 -> application_1797602982778_0007)
+   two-number range end  grid_shuffle  4->2  n 27  MAPE 32.1%  signed +32.1%  worst +49.2% (application_1797602894442_0016 -> application_1797602982778_0010)
+   two-number range end  grid_shuffle  4->6  n 27  MAPE  4.1%  signed  +0.2%  worst +15.5% (application_1797602894442_0016 -> application_1797605853235_0023)
+   two-number range end  grid_shuffle  2->4  n 27  MAPE 16.2%  signed -16.2%  worst -23.8% (application_1797602982778_0006 -> application_1797602894442_0016)
+   two-number range end  grid_shuffle  2->6  n 27  MAPE 15.0%  signed -15.0%  worst -21.3% (application_1797602982778_0005 -> application_1797605853235_0002)
+   two-number range end  grid_skewed   6->4  n 27  MAPE  6.5%  signed  +0.4%  worst +17.6% (application_1797605853235_0007 -> application_1797602894442_0006)
+   two-number range end  grid_skewed   6->2  n 27  MAPE 28.0%  signed +28.0%  worst +51.7% (application_1797605853235_0007 -> application_1797602982778_0015)
+   two-number range end  grid_skewed   4->2  n 27  MAPE 26.2%  signed +26.2%  worst +41.2% (application_1797602894442_0025 -> application_1797602982778_0019)
+   two-number range end  grid_skewed   4->6  n 27  MAPE  6.7%  signed  +2.1%  worst -14.2% (application_1797602894442_0006 -> application_1797605853235_0007)
+   two-number range end  grid_skewed   2->4  n 27  MAPE 17.7%  signed -17.6%  worst -27.6% (application_1797602982778_0019 -> application_1797602894442_0025)
+   two-number range end  grid_skewed   2->6  n 27  MAPE 16.1%  signed -16.1%  worst -32.3% (application_1797602982778_0015 -> application_1797605853235_0007)
+   existing              grid_narrow   6->4  n 27  MAPE  8.1%  signed  +5.9%  worst +20.3% (application_1797605853235_0026 -> application_1797602894442_0023)
+   existing              grid_narrow   6->2  n 27  MAPE 38.7%  signed +38.7%  worst +62.0% (application_1797605853235_0027 -> application_1797602982778_0024)
+   existing              grid_narrow   4->2  n 27  MAPE 27.4%  signed +27.4%  worst +45.3% (application_1797602894442_0015 -> application_1797602982778_0024)
+   existing              grid_narrow   4->6  n 27  MAPE  5.3%  signed  -1.2%  worst +15.3% (application_1797602894442_0020 -> application_1797605853235_0010)
+   existing              grid_narrow   2->4  n 27  MAPE 18.8%  signed -18.8%  worst -27.0% (application_1797602982778_0024 -> application_1797602894442_0015)
+   existing              grid_narrow   2->6  n 27  MAPE 18.8%  signed -18.8%  worst -33.4% (application_1797602982778_0004 -> application_1797605853235_0026)
+   existing              grid_shuffle  6->4  n 27  MAPE  5.8%  signed  +2.2%  worst -13.8% (application_1797605853235_0023 -> application_1797602894442_0016)
+   existing              grid_shuffle  6->2  n 27  MAPE 35.2%  signed +35.2%  worst +54.0% (application_1797605853235_0002 -> application_1797602982778_0005)
+   existing              grid_shuffle  4->2  n 27  MAPE 30.8%  signed +30.8%  worst +36.5% (application_1797602894442_0028 -> application_1797602982778_0005)
+   existing              grid_shuffle  4->6  n 27  MAPE  5.5%  signed  -0.2%  worst +18.8% (application_1797602894442_0016 -> application_1797605853235_0023)
+   existing              grid_shuffle  2->4  n 27  MAPE 21.4%  signed -21.4%  worst -26.2% (application_1797602982778_0010 -> application_1797602894442_0016)
+   existing              grid_shuffle  2->6  n 27  MAPE 22.3%  signed -22.3%  worst -30.9% (application_1797602982778_0002 -> application_1797605853235_0002)
+   existing              grid_skewed   6->4  n 27  MAPE  6.9%  signed  -2.3%  worst +16.6% (application_1797605853235_0007 -> application_1797602894442_0006)
+   existing              grid_skewed   6->2  n 27  MAPE 20.2%  signed +19.9%  worst +48.5% (application_1797605853235_0007 -> application_1797602982778_0015)
+   existing              grid_skewed   4->2  n 27  MAPE 21.9%  signed +21.7%  worst +36.2% (application_1797602894442_0025 -> application_1797602982778_0019)
+   existing              grid_skewed   4->6  n 27  MAPE  7.9%  signed  +5.2%  worst +17.3% (application_1797602894442_0025 -> application_1797605853235_0008)
+   existing              grid_skewed   2->4  n 27  MAPE 15.4%  signed -14.7%  worst -25.9% (application_1797602982778_0019 -> application_1797602894442_0025)
+   existing              grid_skewed   2->6  n 27  MAPE 12.3%  signed -11.1%  worst -27.4% (application_1797602982778_0015 -> application_1797605853235_0007)
+
+6. Sensitivity, whole run normalized: signed mean per job and direction | MAPE over each direction group
+   inverse               narrow 6->4 +35% 6->2 +90% 4->2 +40% 4->6 -26% 2->4 -29% 2->6 -47%  shuffle 6->4 +30% 6->2 +81% 4->2 +39% 4->6 -23% 2->4 -28% 2->6 -45%  skewed 6->4 +41% 6->2 +131% 4->2 +65% 4->6 -28% 2->4 -39% 2->6 -56%
+                         down MAPE 61.2%, up MAPE 35.6%
+   two-number point      narrow 6->4  +1% 6->2  -5% 4->2  -8% 4->6  -0% 2->4 +11% 2->6 +12%  shuffle 6->4  +1% 6->2  -2% 4->2  -2% 4->6  -0% 2->4  +5% 2->6  +6%  skewed 6->4  -1% 6->2  -5% 4->2  -5% 4->6  +2% 2->4  +6% 2->6  +7%
+                         down MAPE  6.5%, up MAPE  7.6%
+   two-number range end  narrow 6->4  +7% 6->2 +10% 4->2  +1% 4->6  -0% 2->4 +11% 2->6 +12%  shuffle 6->4  +6% 6->2 +14% 4->2  +5% 4->6  -0% 2->4  +5% 2->6  +6%  skewed 6->4  +1% 6->2  -0% 4->2  -2% 4->6  +2% 2->4  +6% 2->6  +7%
+                         down MAPE  7.3%, up MAPE  7.6%
+   existing              narrow 6->4  +3% 6->2  +6% 4->2  -0% 4->6  +1% 2->4  +4% 2->6  +6%  shuffle 6->4  +3% 6->2  +8% 4->2  +4% 4->6  -1% 2->4  -1% 2->6  -3%  skewed 6->4  -2% 6->2  -6% 4->2  -5% 4->6  +5% 2->4 +10% 2->6 +14%
+                         down MAPE  7.8%, up MAPE  7.3%
+
+6. Sensitivity, driver unscaled: signed mean per job and direction | MAPE over each direction group
+   inverse               narrow 6->4 +36% 6->2 +105% 4->2 +51% 4->6 -27% 2->4 -35% 2->6 -53%  shuffle 6->4 +30% 6->2 +90% 4->2 +46% 4->6 -23% 2->4 -33% 2->6 -48%  skewed 6->4 +41% 6->2 +137% 4->2 +69% 4->6 -28% 2->4 -41% 2->6 -58%
+                         down MAPE 67.2%, up MAPE 38.4%
+   two-number point      narrow 6->4  +2% 6->2  +3% 4->2  -1% 4->6  -1% 2->4  +1% 2->6  -0%  shuffle 6->4  +0% 6->2  +3% 4->2  +3% 4->6  -0% 2->4  -2% 2->6  -1%  skewed 6->4  -1% 6->2  -2% 4->2  -2% 4->6  +2% 2->4  +2% 2->6  +4%
+                         down MAPE  6.1%, up MAPE  5.3%
+   two-number range end  narrow 6->4  +8% 6->2 +19% 4->2  +8% 4->6  -1% 2->4  +1% 2->6  -0%  shuffle 6->4  +6% 6->2 +19% 4->2 +11% 4->6  -0% 2->4  -2% 2->6  -1%  skewed 6->4  +1% 6->2  +3% 4->2  +1% 4->6  +2% 2->4  +2% 2->6  +4%
+                         down MAPE 10.3%, up MAPE  5.3%
+   existing              narrow 6->4  +4% 6->2 +15% 4->2  +7% 4->6  +0% 2->4  -6% 2->6  -5%  shuffle 6->4  +3% 6->2 +14% 4->2  +9% 4->6  -1% 2->4  -8% 2->6 -10%  skewed 6->4  -2% 6->2  -4% 4->2  -3% 4->6  +5% 2->4  +6% 2->6 +10%
+                         down MAPE  9.7%, up MAPE  7.8%
+
+7. Summary over all jobs: MAPE | signed mean | worst, per direction group and column (243 pairs each, from 27 runs
+   on 3 clusters: not independent)
+   inverse               down  raw                  93.4% +93.4% +253.2%   whole run normalized 61.2% +61.2% +175.9%   driver unscaled      67.2% +67.2% +183.7%
+   inverse               up    raw                  44.2% -44.2% -71.7%   whole run normalized 35.6% -35.6% -63.8%   driver unscaled      38.4% -38.4% -64.8%
+   two-number point      down  raw                  16.3% +14.7% +49.8%   whole run normalized  6.5%  -2.9% -26.4%   driver unscaled       6.1%  +0.4% +21.7%
+   two-number point      up    raw                  12.0% -10.3% -32.3%   whole run normalized  7.6%  +5.4% +33.8%   driver unscaled       5.3%  +0.5% +25.1%
+   two-number range end  down  raw                  24.8% +24.0% +63.4%   whole run normalized  7.3%  +4.7% +25.3%   driver unscaled      10.3%  +8.4% +36.0%
+   two-number range end  up    raw                  12.0% -10.3% -32.3%   whole run normalized  7.6%  +5.4% +33.8%   driver unscaled       5.3%  +0.5% +25.1%
+   existing              down  raw                  21.7% +19.9% +62.0%   whole run normalized  7.8%  +1.3% -24.5%   driver unscaled       9.7%  +4.9% +34.0%
+   existing              up    raw                  14.2% -11.5% -33.4%   whole run normalized  7.3%  +3.7% +36.4%   driver unscaled       7.8%  -0.9% +31.4%
+   + stage span          down  raw                  12.5%  +4.5% +33.7%   whole run normalized 12.1% -11.5% -42.9%   driver unscaled      10.2%  -8.4% -38.6%
+   + stage span          up    raw                   9.7%  -0.5% +31.2%   whole run normalized 17.3% +17.0% +64.9%   driver unscaled      12.1% +11.5% +47.4%
+   + effective slots     down  raw                  15.1% +12.6% +47.1%   whole run normalized  7.4%  -4.7% -28.1%   driver unscaled       6.7%  -1.3% -26.2%
+   + effective slots     up    raw                  11.2%  -8.3% -31.7%   whole run normalized  9.5%  +7.7% +38.9%   driver unscaled       6.5%  +2.8% +34.1%
+   + whole waves         down  raw                  15.5% +12.8% +48.8%   whole run normalized  7.7%  -4.5% -30.8%   driver unscaled       7.0%  -1.2% -27.4%
+   + whole waves         up    raw                  11.4%  -8.3% -32.5%   whole run normalized  9.9%  +7.7% +44.8%   driver unscaled       6.8%  +2.8% +36.9%
+
+   Per job, MAPE down | up, in each column
+   inverse               grid_narrow   raw                   88.2% | 43.7%   whole run normalized  55.1% | 33.9%   driver unscaled       64.1% | 38.1%
+   inverse               grid_shuffle  raw                   76.4% | 40.2%   whole run normalized  49.9% | 31.8%   driver unscaled       55.2% | 34.7%
+   inverse               grid_skewed   raw                  115.7% | 48.9%   whole run normalized  78.7% | 41.2%   driver unscaled       82.4% | 42.4%
+   two-number point      grid_narrow   raw                   15.6% | 10.8%   whole run normalized   7.3% |  9.2%   driver unscaled        6.7% |  5.2%
+   two-number point      grid_shuffle  raw                   16.4% | 11.8%   whole run normalized   4.5% |  5.5%   driver unscaled        4.3% |  3.6%
+   two-number point      grid_skewed   raw                   16.9% | 13.5%   whole run normalized   7.7% |  8.1%   driver unscaled        7.3% |  7.2%
+   two-number range end  grid_narrow   raw                   27.2% | 10.8%   whole run normalized   7.2% |  9.2%   driver unscaled       11.8% |  5.2%
+   two-number range end  grid_shuffle  raw                   26.8% | 11.8%   whole run normalized   8.7% |  5.5%   driver unscaled       12.3% |  3.6%
+   two-number range end  grid_skewed   raw                   20.2% | 13.5%   whole run normalized   6.2% |  8.1%   driver unscaled        6.7% |  7.2%
+   existing              grid_narrow   raw                   24.7% | 14.3%   whole run normalized   8.8% |  6.3%   driver unscaled       11.4% |  6.7%
+   existing              grid_shuffle  raw                   23.9% | 16.4%   whole run normalized   6.5% |  4.9%   driver unscaled        9.8% |  7.8%
+   existing              grid_skewed   raw                   16.3% | 11.9%   whole run normalized   8.1% | 10.8%   driver unscaled        7.8% |  9.0%
+   + stage span          grid_narrow   raw                   13.4% |  8.7%   whole run normalized  12.3% | 20.7%   driver unscaled       10.3% | 12.7%
+   + stage span          grid_shuffle  raw                   12.6% | 10.3%   whole run normalized  11.2% | 15.2%   driver unscaled        9.2% | 10.1%
+   + stage span          grid_skewed   raw                   11.5% | 10.1%   whole run normalized  12.6% | 15.9%   driver unscaled       11.2% | 13.5%
+   + effective slots     grid_narrow   raw                   15.4% | 10.6%   whole run normalized   7.3% |  9.5%   driver unscaled        6.7% |  5.2%
+   + effective slots     grid_shuffle  raw                   15.0% | 10.7%   whole run normalized   5.6% |  7.6%   driver unscaled        4.5% |  4.3%
+   + effective slots     grid_skewed   raw                   14.8% | 12.3%   whole run normalized   9.4% | 11.3%   driver unscaled        8.8% |  9.8%
+   + whole waves         grid_narrow   raw                   15.5% | 10.9%   whole run normalized   8.6% | 11.4%   driver unscaled        7.9% |  6.9%
+   + whole waves         grid_shuffle  raw                   14.6% | 10.0%   whole run normalized   4.5% |  6.7%   driver unscaled        3.5% |  3.4%
+   + whole waves         grid_skewed   raw                   16.4% | 13.3%   whole run normalized  10.0% | 11.5%   driver unscaled        9.6% | 10.3%
+
+8. The warm-up range: share of targets at or below the range end, and inside [low, high] (not a coverage level)
+   6->4  raw                  below the end  79%, inside  19%   whole run normalized below the end  79%, inside  21%   driver unscaled      below the end  80%, inside  20%
+   6->2  raw                  below the end 100%, inside   2%   whole run normalized below the end  85%, inside  46%   driver unscaled      below the end  85%, inside  33%
+   4->2  raw                  below the end 100%, inside   2%   whole run normalized below the end  65%, inside  48%   driver unscaled      below the end  88%, inside  32%
+   4->6  raw                  below the end  42%, inside  19%   whole run normalized below the end  43%, inside  17%   driver unscaled      below the end  42%, inside  19%
+   2->4  raw                  below the end   2%, inside   2%   whole run normalized below the end  86%, inside  26%   driver unscaled      below the end  43%, inside  28%
+   2->6  raw                  below the end   1%, inside   1%   whole run normalized below the end  88%, inside  36%   driver unscaled      below the end  51%, inside  35%
+
+9. Error against the size of the change (point estimate), MAPE raw | driver unscaled
+   1.5x (6<->4)  6->4  5.7% |  5.5%   4->6  5.2% |  5.2%
+   2x (4<->2)    4->2 20.7% |  4.9%   2->4 15.6% |  4.7%
+   3x (6<->2)    6->2 22.6% |  8.0%   2->6 15.2% |  6.1%
+
+10. Gate 1's MAPE limit, 25% (proposal §6), for context only: point estimate, raw, per workload class and group
+   grid_narrow   (narrow       )  down 15.6%   up 10.8%
+   grid_shuffle  (shuffle-heavy)  down 16.4%   up 11.8%
+   grid_skewed   (skewed       )  down 16.9%   up 13.5%
+
+11. Where the equation stops being physical: below the chain floor (driver time plus the longest chain of dependent
+   stages, each at its longest task; floor.txt), which no count can beat. Both readings fall with N and equal T0 at N0,
+   so the floor can bind only toward more workers, below T0. Per run: the first count at which each reading falls under it.
+   grid_narrow   2w  floor  25.3 s (<= T0 in 9 of 9)  point crosses at > N0 x   4.0 in 6 of 9 runs (median   9.3)  warm-up-as-work reading at > N0 x  2.7 (median  3.7)
+   grid_narrow   4w  floor  28.2 s (<= T0 in 9 of 9)  point crosses at > N0 x   3.8 in 7 of 9 runs (median   4.5)  warm-up-as-work reading at > N0 x  2.0 (median  2.4)
+   grid_narrow   6w  floor  27.5 s (<= T0 in 9 of 9)  point crosses at > N0 x   3.1 in 6 of 9 runs (median   5.1)  warm-up-as-work reading at > N0 x  1.9 (median  2.5)
+   grid_shuffle  2w  floor  25.6 s (<= T0 in 9 of 9)  point crosses at > N0 x   inf in 0 of 9 runs (median   inf)  warm-up-as-work reading at > N0 x  8.0 (median 27.2)
+   grid_shuffle  4w  floor  29.6 s (<= T0 in 9 of 9)  point crosses at > N0 x  30.0 in 1 of 9 runs (median   inf)  warm-up-as-work reading at > N0 x  3.6 (median  9.0)
+   grid_shuffle  6w  floor  29.1 s (<= T0 in 9 of 9)  point crosses at > N0 x  29.6 in 1 of 9 runs (median   inf)  warm-up-as-work reading at > N0 x  4.0 (median  8.0)
+   grid_skewed   2w  floor  91.3 s (<= T0 in 9 of 9)  point crosses at > N0 x  31.2 in 3 of 9 runs (median   inf)  warm-up-as-work reading at > N0 x  4.4 (median  9.7)
+   grid_skewed   4w  floor 104.6 s (<= T0 in 9 of 9)  point crosses at > N0 x   inf in 0 of 9 runs (median   inf)  warm-up-as-work reading at > N0 x  8.1 (median  inf)
+   grid_skewed   6w  floor  97.4 s (<= T0 in 9 of 9)  point crosses at > N0 x   inf in 0 of 9 runs (median   inf)  warm-up-as-work reading at > N0 x  inf (median  inf)

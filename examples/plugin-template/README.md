@@ -1,0 +1,10 @@
+# tula-example-prices
+
+A minimal Tula price-provider plugin. Copy this folder to write your own:
+
+1. Rename the package and the class, and load real prices with their source and date.
+2. Register the class under the `tula.prices` entry-point group in `pyproject.toml`.
+3. Keep `test_example.py`: it runs Tula's contract checks (`tula.testing.check_price_provider`).
+4. `pip install -e .`, then set `price_provider = "example"` in `tula.toml`.
+
+Collectors (`tula.collectors`) and engine adapters (`tula.adapters`) register the same way; see `tula.plugins`.

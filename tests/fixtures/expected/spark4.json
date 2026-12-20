@@ -1,0 +1,624 @@
+{
+ "fixture_narrow": {
+  "app_id": "local-1797580947517",
+  "completeness": 1.0,
+  "config": {
+   "cores_per_executor": 4,
+   "executor_memory_gib": 1.0,
+   "executors_per_node": 1,
+   "input_split_bytes": 134217728,
+   "instance_type": null,
+   "overhead_gib": 0.375,
+   "shuffle_partition_bytes": 67108864,
+   "workers": 1
+  },
+  "engine": "spark",
+  "engine_version": "4.3.0",
+  "extensions": {
+   "spark": {
+    "coalesce": false,
+    "dynamic_allocation": false,
+    "memory_fraction": 0.6,
+    "min_partition_bytes": 1048576.0,
+    "open_cost_bytes": 4194304.0,
+    "parallelism_first": true,
+    "shuffle_partitions": 16
+   }
+  },
+  "input_bytes": 73955.0,
+  "job": "fixture_narrow",
+  "problems": [
+   "input bytes look under-reported (0.04 bytes per record read): shuffle ratio, workload class and work per GB are unreliable"
+  ],
+  "runtime_s": 0.767,
+  "schema": "tula/WorkloadProfile/0.1",
+  "stages": [
+   {
+    "cpu_s": 0.002022,
+    "duration_s": 0.038,
+    "failed": false,
+    "fetch_wait_s": 0.0,
+    "first_wave_s": 0.0,
+    "gc_s": 0.0,
+    "id": "0",
+    "input_bytes": 0.0,
+    "output_bytes": 0.0,
+    "parents": [],
+    "peak_memory_max_bytes": 0.0,
+    "shuffle_read_bytes": 0.0,
+    "shuffle_write_bytes": 0.0,
+    "size_deciles": [],
+    "spill_disk_bytes": 0.0,
+    "spill_memory_bytes": 0.0,
+    "task_time_s": [
+     0.012,
+     0.012,
+     0.012,
+     0.012
+    ],
+    "tasks": 1,
+    "tasks_done": 1
+   },
+   {
+    "cpu_s": 0.000699,
+    "duration_s": 0.022,
+    "failed": false,
+    "fetch_wait_s": 0.0,
+    "first_wave_s": 0.0,
+    "gc_s": 0.0,
+    "id": "1",
+    "input_bytes": 0.0,
+    "output_bytes": 0.0,
+    "parents": [],
+    "peak_memory_max_bytes": 0.0,
+    "shuffle_read_bytes": 0.0,
+    "shuffle_write_bytes": 0.0,
+    "size_deciles": [],
+    "spill_disk_bytes": 0.0,
+    "spill_memory_bytes": 0.0,
+    "task_time_s": [
+     0.001,
+     0.001,
+     0.001,
+     0.001
+    ],
+    "tasks": 1,
+    "tasks_done": 1
+   },
+   {
+    "cpu_s": 0.501272,
+    "duration_s": 0.254,
+    "failed": false,
+    "fetch_wait_s": 0.0,
+    "first_wave_s": 0.0,
+    "gc_s": 0.012,
+    "id": "2",
+    "input_bytes": 73955.0,
+    "output_bytes": 12890059.0,
+    "parents": [],
+    "peak_memory_max_bytes": 0.0,
+    "shuffle_read_bytes": 0.0,
+    "shuffle_write_bytes": 0.0,
+    "size_deciles": [
+     0.9223446690555067,
+     0.9294354675140287,
+     0.936526265972551,
+     0.943617064431073,
+     0.969497667500507,
+     1.0047731728753972,
+     1.0400486782502874,
+     1.0640200121695627,
+     1.065383003177608,
+     1.0667459941856534,
+     1.068108985193699
+    ],
+    "spill_disk_bytes": 0.0,
+    "spill_memory_bytes": 0.0,
+    "task_time_s": [
+     0.172,
+     0.17654999999999998,
+     0.177,
+     0.685
+    ],
+    "tasks": 4,
+    "tasks_done": 4
+   }
+  ],
+  "started_at": "2026-12-18T08:02:27+00:00",
+  "uncovered_s": 0.453
+ },
+ "fixture_shuffle": {
+  "app_id": "local-1797580948747",
+  "completeness": 1.0,
+  "config": {
+   "cores_per_executor": 4,
+   "executor_memory_gib": 1.0,
+   "executors_per_node": 1,
+   "input_split_bytes": 134217728,
+   "instance_type": null,
+   "overhead_gib": 0.375,
+   "shuffle_partition_bytes": 67108864,
+   "workers": 1
+  },
+  "engine": "spark",
+  "engine_version": "4.3.0",
+  "extensions": {
+   "spark": {
+    "coalesce": false,
+    "dynamic_allocation": false,
+    "memory_fraction": 0.6,
+    "min_partition_bytes": 1048576.0,
+    "open_cost_bytes": 4194304.0,
+    "parallelism_first": true,
+    "shuffle_partitions": 16
+   }
+  },
+  "input_bytes": 90057.0,
+  "job": "fixture_shuffle",
+  "problems": [
+   "input bytes look under-reported (0.05 bytes per record read): shuffle ratio, workload class and work per GB are unreliable"
+  ],
+  "runtime_s": 1.297,
+  "schema": "tula/WorkloadProfile/0.1",
+  "stages": [
+   {
+    "cpu_s": 0.000585,
+    "duration_s": 0.019,
+    "failed": false,
+    "fetch_wait_s": 0.0,
+    "first_wave_s": 0.0,
+    "gc_s": 0.0,
+    "id": "0",
+    "input_bytes": 0.0,
+    "output_bytes": 0.0,
+    "parents": [],
+    "peak_memory_max_bytes": 0.0,
+    "shuffle_read_bytes": 0.0,
+    "shuffle_write_bytes": 0.0,
+    "size_deciles": [],
+    "spill_disk_bytes": 0.0,
+    "spill_memory_bytes": 0.0,
+    "task_time_s": [
+     0.001,
+     0.001,
+     0.001,
+     0.001
+    ],
+    "tasks": 1,
+    "tasks_done": 1
+   },
+   {
+    "cpu_s": 0.000511,
+    "duration_s": 0.019,
+    "failed": false,
+    "fetch_wait_s": 0.0,
+    "first_wave_s": 0.0,
+    "gc_s": 0.0,
+    "id": "1",
+    "input_bytes": 0.0,
+    "output_bytes": 0.0,
+    "parents": [],
+    "peak_memory_max_bytes": 0.0,
+    "shuffle_read_bytes": 0.0,
+    "shuffle_write_bytes": 0.0,
+    "size_deciles": [],
+    "spill_disk_bytes": 0.0,
+    "spill_memory_bytes": 0.0,
+    "task_time_s": [
+     0.001,
+     0.001,
+     0.001,
+     0.001
+    ],
+    "tasks": 1,
+    "tasks_done": 1
+   },
+   {
+    "cpu_s": 0.524261,
+    "duration_s": 0.169,
+    "failed": false,
+    "fetch_wait_s": 0.0,
+    "first_wave_s": 0.0,
+    "gc_s": 0.0,
+    "id": "2",
+    "input_bytes": 82240.0,
+    "output_bytes": 0.0,
+    "parents": [],
+    "peak_memory_max_bytes": 0.0,
+    "shuffle_read_bytes": 0.0,
+    "shuffle_write_bytes": 24469066.0,
+    "size_deciles": [
+     0.9601167315175098,
+     0.9740661478599222,
+     0.9880155642023346,
+     1.0019649805447473,
+     1.0074319066147859,
+     1.008657587548638,
+     1.0098832684824903,
+     1.011887159533074,
+     1.0154474708171206,
+     1.0190077821011674,
+     1.022568093385214
+    ],
+    "spill_disk_bytes": 0.0,
+    "spill_memory_bytes": 0.0,
+    "task_time_s": [
+     0.151,
+     0.16295,
+     0.164,
+     0.5980000000000001
+    ],
+    "tasks": 4,
+    "tasks_done": 4
+   },
+   {
+    "cpu_s": 0.033888,
+    "duration_s": 0.169,
+    "failed": false,
+    "fetch_wait_s": 0.0,
+    "first_wave_s": 0.0,
+    "gc_s": 0.0,
+    "id": "3",
+    "input_bytes": 7817.0,
+    "output_bytes": 0.0,
+    "parents": [],
+    "peak_memory_max_bytes": 0.0,
+    "shuffle_read_bytes": 0.0,
+    "shuffle_write_bytes": 13717.0,
+    "size_deciles": [
+     0.995778431623385,
+     0.9962389663553793,
+     0.9966995010873736,
+     0.9971600358193681,
+     0.9982346168606883,
+     0.9996162210566714,
+     1.0009978252526546,
+     1.002225917871306,
+     1.003146987335295,
+     1.0040680567992837,
+     1.0049891262632724
+    ],
+    "spill_disk_bytes": 0.0,
+    "spill_memory_bytes": 0.0,
+    "task_time_s": [
+     0.011,
+     0.012,
+     0.012,
+     0.04
+    ],
+    "tasks": 4,
+    "tasks_done": 4
+   },
+   {
+    "cpu_s": 1.7374079999999996,
+    "duration_s": 0.544,
+    "failed": false,
+    "fetch_wait_s": 0.0,
+    "first_wave_s": 1.066,
+    "gc_s": 0.028,
+    "id": "6",
+    "input_bytes": 0.0,
+    "output_bytes": 0.0,
+    "parents": [
+     "4",
+     "5"
+    ],
+    "peak_memory_max_bytes": 21299152.0,
+    "shuffle_read_bytes": 24482783.0,
+    "shuffle_write_bytes": 6248.0,
+    "size_deciles": [
+     0.7168348467574132,
+     0.8372090705537847,
+     0.8788190460210344,
+     0.9422840532467245,
+     0.958870076167403,
+     0.9878955345885311,
+     1.0236202314091498,
+     1.055410408204002,
+     1.104827339277565,
+     1.1534571049377842,
+     1.3645161173057818
+    ],
+    "spill_disk_bytes": 0.0,
+    "spill_memory_bytes": 0.0,
+    "task_time_s": [
+     0.088,
+     0.328,
+     0.331,
+     2.063
+    ],
+    "tasks": 16,
+    "tasks_done": 16
+   },
+   {
+    "cpu_s": 0.08447,
+    "duration_s": 0.2,
+    "failed": false,
+    "fetch_wait_s": 0.0,
+    "first_wave_s": 0.0,
+    "gc_s": 0.02,
+    "id": "10",
+    "input_bytes": 0.0,
+    "output_bytes": 4753.0,
+    "parents": [
+     "9"
+    ],
+    "peak_memory_max_bytes": 4456432.0,
+    "shuffle_read_bytes": 6248.0,
+    "shuffle_write_bytes": 0.0,
+    "size_deciles": [
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     4.585320599527407e-15,
+     2.581306017925736,
+     2.581306017925736,
+     2.581306017925736,
+     3.093469910371319
+    ],
+    "spill_disk_bytes": 0.0,
+    "spill_memory_bytes": 0.0,
+    "task_time_s": [
+     0.0035,
+     0.035,
+     0.038,
+     0.218
+    ],
+    "tasks": 16,
+    "tasks_done": 16
+   }
+  ],
+  "started_at": "2026-12-18T08:02:28+00:00",
+  "uncovered_s": 0.344
+ },
+ "fixture_skewed": {
+  "app_id": "local-1797580950308",
+  "completeness": 1.0,
+  "config": {
+   "cores_per_executor": 4,
+   "executor_memory_gib": 1.0,
+   "executors_per_node": 1,
+   "input_split_bytes": 134217728,
+   "instance_type": null,
+   "overhead_gib": 0.375,
+   "shuffle_partition_bytes": 67108864,
+   "workers": 1
+  },
+  "engine": "spark",
+  "engine_version": "4.3.0",
+  "extensions": {
+   "spark": {
+    "coalesce": false,
+    "dynamic_allocation": false,
+    "memory_fraction": 0.6,
+    "min_partition_bytes": 1048576.0,
+    "open_cost_bytes": 4194304.0,
+    "parallelism_first": true,
+    "shuffle_partitions": 16
+   }
+  },
+  "input_bytes": 85929.0,
+  "job": "fixture_skewed",
+  "problems": [
+   "input bytes look under-reported (0.04 bytes per record read): shuffle ratio, workload class and work per GB are unreliable"
+  ],
+  "runtime_s": 0.882,
+  "schema": "tula/WorkloadProfile/0.1",
+  "stages": [
+   {
+    "cpu_s": 0.000506,
+    "duration_s": 0.019,
+    "failed": false,
+    "fetch_wait_s": 0.0,
+    "first_wave_s": 0.0,
+    "gc_s": 0.0,
+    "id": "0",
+    "input_bytes": 0.0,
+    "output_bytes": 0.0,
+    "parents": [],
+    "peak_memory_max_bytes": 0.0,
+    "shuffle_read_bytes": 0.0,
+    "shuffle_write_bytes": 0.0,
+    "size_deciles": [],
+    "spill_disk_bytes": 0.0,
+    "spill_memory_bytes": 0.0,
+    "task_time_s": [
+     0.001,
+     0.001,
+     0.001,
+     0.001
+    ],
+    "tasks": 1,
+    "tasks_done": 1
+   },
+   {
+    "cpu_s": 0.000432,
+    "duration_s": 0.018,
+    "failed": false,
+    "fetch_wait_s": 0.0,
+    "first_wave_s": 0.0,
+    "gc_s": 0.0,
+    "id": "1",
+    "input_bytes": 0.0,
+    "output_bytes": 0.0,
+    "parents": [],
+    "peak_memory_max_bytes": 0.0,
+    "shuffle_read_bytes": 0.0,
+    "shuffle_write_bytes": 0.0,
+    "size_deciles": [],
+    "spill_disk_bytes": 0.0,
+    "spill_memory_bytes": 0.0,
+    "task_time_s": [
+     0.0,
+     0.0,
+     0.0,
+     0.0
+    ],
+    "tasks": 1,
+    "tasks_done": 1
+   },
+   {
+    "cpu_s": 0.047382,
+    "duration_s": 0.028,
+    "failed": false,
+    "fetch_wait_s": 0.0,
+    "first_wave_s": 0.0,
+    "gc_s": 0.004,
+    "id": "2",
+    "input_bytes": 7817.0,
+    "output_bytes": 0.0,
+    "parents": [],
+    "peak_memory_max_bytes": 0.0,
+    "shuffle_read_bytes": 0.0,
+    "shuffle_write_bytes": 13717.0,
+    "size_deciles": [
+     0.995778431623385,
+     0.9962389663553793,
+     0.9966995010873736,
+     0.9971600358193681,
+     0.9982346168606883,
+     0.9996162210566714,
+     1.0009978252526546,
+     1.002225917871306,
+     1.003146987335295,
+     1.0040680567992837,
+     1.0049891262632724
+    ],
+    "spill_disk_bytes": 0.0,
+    "spill_memory_bytes": 0.0,
+    "task_time_s": [
+     0.022,
+     0.022,
+     0.022,
+     0.088
+    ],
+    "tasks": 4,
+    "tasks_done": 4
+   },
+   {
+    "cpu_s": 0.400262,
+    "duration_s": 0.135,
+    "failed": false,
+    "fetch_wait_s": 0.0,
+    "first_wave_s": 0.0,
+    "gc_s": 0.012,
+    "id": "3",
+    "input_bytes": 78112.0,
+    "output_bytes": 0.0,
+    "parents": [],
+    "peak_memory_max_bytes": 0.0,
+    "shuffle_read_bytes": 0.0,
+    "shuffle_write_bytes": 2632985.0,
+    "size_deciles": [
+     0.9844326095862351,
+     0.9845555100368703,
+     0.984678410487505,
+     0.9848013109381402,
+     0.989266693977878,
+     0.9959033183121672,
+     1.0025399426464563,
+     1.0086439983613273,
+     1.0136829168373618,
+     1.018721835313396,
+     1.0237607537894307
+    ],
+    "spill_disk_bytes": 0.0,
+    "spill_memory_bytes": 0.0,
+    "task_time_s": [
+     0.108,
+     0.108,
+     0.108,
+     0.429
+    ],
+    "tasks": 4,
+    "tasks_done": 4
+   },
+   {
+    "cpu_s": 0.519676,
+    "duration_s": 0.256,
+    "failed": false,
+    "fetch_wait_s": 0.0,
+    "first_wave_s": 0.247,
+    "gc_s": 0.005,
+    "id": "6",
+    "input_bytes": 0.0,
+    "output_bytes": 0.0,
+    "parents": [
+     "4",
+     "5"
+    ],
+    "peak_memory_max_bytes": 105185136.0,
+    "shuffle_read_bytes": 2646702.0,
+    "shuffle_write_bytes": 6201.0,
+    "size_deciles": [
+     0.48338498251786566,
+     0.5622151643819364,
+     0.5787973107663802,
+     0.614412956199829,
+     0.6673724506952426,
+     0.7526015395764238,
+     0.8074773812843304,
+     0.8501931838189567,
+     0.9968390850197718,
+     1.0942705298896513,
+     4.718742041982815
+    ],
+    "spill_disk_bytes": 0.0,
+    "spill_memory_bytes": 0.0,
+    "task_time_s": [
+     0.0195,
+     0.09575,
+     0.119,
+     0.625
+    ],
+    "tasks": 16,
+    "tasks_done": 16
+   },
+   {
+    "cpu_s": 0.066325,
+    "duration_s": 0.202,
+    "failed": false,
+    "fetch_wait_s": 0.0,
+    "first_wave_s": 0.0,
+    "gc_s": 0.029999999999999995,
+    "id": "10",
+    "input_bytes": 0.0,
+    "output_bytes": 4783.0,
+    "parents": [
+     "9"
+    ],
+    "peak_memory_max_bytes": 4456432.0,
+    "shuffle_read_bytes": 6201.0,
+    "shuffle_write_bytes": 0.0,
+    "size_deciles": [
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     0.0,
+     4.620074682445934e-15,
+     2.6008708272859216,
+     2.6008708272859216,
+     2.6008708272859216,
+     2.9956458635703918
+    ],
+    "spill_disk_bytes": 0.0,
+    "spill_memory_bytes": 0.0,
+    "task_time_s": [
+     0.0015,
+     0.026250000000000002,
+     0.033,
+     0.17
+    ],
+    "tasks": 16,
+    "tasks_done": 16
+   }
+  ],
+  "started_at": "2026-12-18T08:02:30+00:00",
+  "uncovered_s": 0.25
+ }
+}

@@ -1,0 +1,106 @@
+$ tula ingest tests/fixtures/eventlogs/spark35 tests/fixtures/eventlogs/spark4 --instance-type n2-standard-4
+added  local-1797580938214  fixture_narrow  0.8s  complete 100%  narrow (0.0 shuffle bytes per input byte)
+added  local-1797580939256  fixture_shuffle  1.2s  complete 100%  shuffle-heavy (1.293 shuffle bytes per input byte)
+added  local-1797580940791  fixture_skewed  0.8s  complete 100%  shuffle-heavy (1.176 shuffle bytes per input byte)
+added  local-1797580947517  fixture_narrow  0.8s  complete 100%  narrow (0.0 shuffle bytes per input byte)
+       - input bytes look under-reported (0.04 bytes per record read): shuffle ratio, workload class and work per GB are unreliable
+added  local-1797580948747  fixture_shuffle  1.3s  complete 100%  shuffle-heavy (271.928 shuffle bytes per input byte)
+       - input bytes look under-reported (0.05 bytes per record read): shuffle ratio, workload class and work per GB are unreliable
+added  local-1797580950308  fixture_skewed  0.9s  complete 100%  shuffle-heavy (30.873 shuffle bytes per input byte)
+       - input bytes look under-reported (0.04 bytes per record read): shuffle ratio, workload class and work per GB are unreliable
+6 runs added, 0 already stored, 0 skipped
+next: tula recommend <job> --sla <runtime limit, e.g. 2h>
+
+$ tula recommend fixture_shuffle --sla 60
+keep: no allowed count is below the current one
+
+fixture_shuffle · 2 complete runs · 1 × n2-standard-4, 1 executor × 4 cores per worker · Spark 4.3.0 · shuffle-heavy
+billing   window+min, the application's runtime (the interim default; set billing in tula.toml), at least 60 s per node
+prices    Cloud Billing Catalog API, us-central1, on-demand, SKUs effective 2026-12-17; 1 worker + 1 master (n2-standard-4): $0.4685 per hour
+
+                    now: 1 worker, measured
+runtime             1.3 s
+SLA 60.0 s          58.7 s headroom
+cost per run        $0.0078 (list price)
+
+ workers       runtime s   guarded s   cost per run $       vs now   break-even s  result
+       1             1.3           —           0.0078            —              —  current count
+floor     0.6 s: driver time + the longest chain of dependent stages, each at its longest task; reported, never used to decide. It doesn't rule the SLA out
+optimum   1 worker at the point estimate with no margin (level A, analysis): the current count
+
+evidence
+  level B: the range end, with the grid margin +28.3% for shuffle-heavy jobs on the SLA check (empirical, fitted in-sample on one Dataproc grid)
+  cost at the range end
+  guarded runtime is not a calibrated p95
+  two-number estimate
+  billing window+min
+verified  none yet: no trial of fixture_shuffle has been scored, so every number above is measured or estimated
+
+next      no count below the current 1 is allowed: workers in tula.toml, else from the price file's minimum, 2
+
+$ tula recommend fixture_narrow
+estimate only: no runtime limit (SLA): the cheapest allowed count is 1 workers at the point estimate; give a limit for a trial
+
+fixture_narrow · 2 complete runs · 1 × n2-standard-4, 1 executor × 4 cores per worker · Spark 4.3.0 · narrow
+billing   window+min, the application's runtime (the interim default; set billing in tula.toml), at least 60 s per node
+prices    Cloud Billing Catalog API, us-central1, on-demand, SKUs effective 2026-12-17; 1 worker + 1 master (n2-standard-4): $0.4685 per hour
+
+                    now: 1 worker, measured
+runtime             0.8 s
+cost per run        $0.0078 (list price)
+
+ workers       runtime s   guarded s   cost per run $       vs now   break-even s  result
+       1             0.8           —           0.0078            —              —  current count
+floor     0.6 s: driver time + the longest chain of dependent stages, each at its longest task; reported, never used to decide
+optimum   1 worker at the point estimate with no margin (level A, analysis): the current count
+
+risks
+  - fixture_narrow is narrow: the pilot supports shuffle-heavy jobs only, so this result is unvalidated for its class.
+evidence
+  level B: the range end, with the grid margin +25.6% for narrow jobs on the SLA check (empirical, fitted in-sample on one Dataproc grid)
+  cost at the range end
+  guarded runtime is not a calibrated p95
+  two-number estimate
+  billing window+min
+verified  none yet: no trial of fixture_narrow has been scored, so every number above is measured or estimated
+
+next      give a runtime limit, such as --sla 2h, or sla_s under [jobs.fixture_narrow] in tula.toml, to get a trial
+
+$ tula recommend fixture_skewed --sla 1m --explain
+keep: no allowed count is below the current one
+
+fixture_skewed · 2 complete runs · 1 × n2-standard-4, 1 executor × 4 cores per worker · Spark 4.3.0 · shuffle-heavy
+billing   window+min, the application's runtime (the interim default; set billing in tula.toml), at least 60 s per node
+prices    Cloud Billing Catalog API, us-central1, on-demand, SKUs effective 2026-12-17; 1 worker + 1 master (n2-standard-4): $0.4685 per hour
+
+                    now: 1 worker, measured
+runtime             0.9 s
+SLA 60.0 s          59.1 s headroom
+cost per run        $0.0078 (list price)
+
+ workers       runtime s   guarded s   cost per run $       vs now   break-even s  result
+       1             0.9           —           0.0078            —              —  current count
+floor     0.4 s: driver time + the longest chain of dependent stages, each at its longest task; reported, never used to decide. It doesn't rule the SLA out
+optimum   1 worker at the point estimate with no margin (level A, analysis): the current count
+
+evidence
+  level B: the range end, with the grid margin +28.3% for shuffle-heavy jobs on the SLA check (empirical, fitted in-sample on one Dataproc grid)
+  cost at the range end
+  guarded runtime is not a calibrated p95
+  two-number estimate
+  billing window+min
+verified  none yet: no trial of fixture_skewed has been scored, so every number above is measured or estimated
+
+how these numbers are made (docs/model.md §2–§4)
+  runtime    T(N) = B + A/N: B = 0.6 s doesn't shrink with workers (driver, stage start-up, tails); A = 0.3 worker-s of work does. Warm-up read as either gives the range.
+  guarded    range end × (1 +28.3%), checked against the SLA; cost is compared at the range end
+  cost       rate(N) × max(runtime + 0 s, 60 s), every node; now $0.0078 from the measured 0.9 s
+  margins    SLA margin = SLA / range end − 1; cost margin = break-even / range end − 1, where break-even = now's cost / rate(N) − overhead
+  economics  N_econ = √(A·r / (B + overhead)) = 0.70 (interior), r = master / worker price = 1.00; with the billing minimum 0.00475 (interior), which binds at some counts. Enumeration decides; the closed form explains.
+  N_SLA      1 at the point estimate
+
+ workers   point     low    high  guarded  cost@pt cost@end   saving  b-even  SLA m cost m rank  first rejection
+       1     0.9     0.9     0.9      1.1   0.0078   0.0078  +0.0000       — +6893%      —       current count
+
+next      no count below the current 1 is allowed: workers in tula.toml, else from the price file's minimum, 2
+

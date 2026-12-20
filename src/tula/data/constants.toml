@@ -1,0 +1,9 @@
+# Runtime-model constants and p95 bounds, written by benchmarks/fit.py on 2026-12-18.
+source = "Dataproc grid, n2-standard-4, Spark 4.0, 81 runs, 2026-12-18"
+delta_wave_s = 0.5552
+gamma = 0.78
+
+[p95_log_residual]  # split-conformal 95th percentile of log(actual / predicted), leave-one-job-out
+"narrow" = 0.228
+"shuffle-heavy" = 0.249
+"skewed" = 0.186
