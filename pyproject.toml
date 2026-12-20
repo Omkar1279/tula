@@ -1,0 +1,30 @@
+[project]
+name = "tula"
+version = "0.1.0a1"
+description = "Experimental Spark worker-count trial advisor from event logs."
+readme = "README.md"
+license = "Apache-2.0"
+requires-python = ">=3.12"
+dependencies = ["msgspec>=0.19", "numpy>=1.26", "typer>=0.12", "zstandard>=0.22"]
+
+[project.scripts]
+tula = "tula.cli:app"
+
+[project.entry-points."tula.collectors"]
+spark = "tula.spark:SparkCollector"
+
+[project.entry-points."tula.prices"]
+toml = "tula.model:TomlPrices"
+
+[project.entry-points."tula.adapters"]
+spark = "tula.spark:SparkAdapter"
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

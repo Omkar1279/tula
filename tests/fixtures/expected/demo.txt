@@ -1,0 +1,139 @@
+$ uv run tula ingest logs/baseline --db demo.db
+added  application_1797605853235_0003  grid_shuffle  45.2s  complete 100%  shuffle-heavy (1.174 shuffle bytes per input byte)
+1 run added, 0 already stored, 0 skipped
+next: tula recommend grid_shuffle
+$ uv run tula recommend grid_shuffle --db demo.db
+test 4 workers: the cheapest smaller count whose guarded runtime meets the limit; at its guarded runtime, 72s, it would cost no less than now: the margin protects the limit, not the saving
+
+grid_shuffle · 1 complete run · 6 × n2-standard-4, 2 executors × 2 cores per worker · Spark 4.0.0 · shuffle-heavy
+billing   window, the application's runtime, on a cluster that runs anyway, no minimum
+prices    Cloud Billing Catalog API, us-central1, on-demand, SKUs effective 2026-12-17; 6 workers + 1 master (n2-standard-4): $1.6397 per hour
+
+                    now: 6 workers, measured        trial: 4 workers, estimated
+runtime             45.2 s                          52.5 s to 56.0 s (point to range end)
+SLA 85.0 s          39.8 s headroom                 checked at 71.9 s, the range end +28.3%: 13.1 s headroom
+cost per run        $0.0206 (list price)            $0.0171 to $0.0182
+saving per run                                      $0.0024 to $0.0035 (11% to 17%)
+break-even runtime                                  63.3 s: any slower costs more than now
+
+ workers       runtime s   guarded s   cost per run $       vs now   break-even s  result
+       6            45.2           —           0.0206            —              —  current count
+>      4       52.5–56.0        71.9    0.0171–0.0182    -17%…-11%           63.3  TRIAL: the cheapest count that passes every check
+       2       74.5–88.6       113.6    0.0146–0.0173    -29%…-16%          105.5  rejected: guarded runtime over the SLA
+floor     29.0 s: driver time + the longest chain of dependent stages, each at its longest task; reported, never used to decide. It doesn't rule the SLA out
+optimum   2 workers at the point estimate with no margin (level A, analysis): 74.5 s, $0.0146 (-29%); not the trial: guarded runtime over the SLA
+
+risks
+  - Meeting the SLA doesn't guarantee the saving: a 4-worker run that takes between 63.3 s (break-even) and 85.0 s (the SLA) meets the SLA but costs more than now; the guarded runtime, 71.9 s, is past break-even already. The margin protects the SLA, not the saving.
+  - One run is weak evidence: it can't show how much the runtime varies from run to run.
+  - Assumed: the same code, input size, machine type, executor layout and partition settings; fixed executors; a dedicated cluster; list prices. Unchecked: shuffle disk and output equivalence.
+evidence
+  level B: the range end, with the grid margin +28.3% for shuffle-heavy jobs on the SLA check (empirical, fitted in-sample on one Dataproc grid)
+  cost at the range end
+  guarded runtime is not a calibrated p95
+  two-number estimate
+  billing window
+verified  none yet: no trial of grid_shuffle has been scored, so every number above is measured or estimated
+
+verify
+  1. Run grid_shuffle once on 4 workers, everything else unchanged, with these Spark settings:
+     spark.dynamicAllocation.enabled=false spark.executor.instances=8 spark.executor.cores=2 spark.executor.memory=5959m spark.sql.files.maxPartitionBytes=64m spark.sql.adaptive.advisoryPartitionSizeInBytes=64m
+  2. tula ingest <that run's event log>
+     The first 4-worker run to start after now is scored against prediction <id>: its runtime against the range, the SLA, and its cost against now.
+  Rerunning tula recommend for grid_shuffle replaces this prediction only for runs that start after that: a trial already running keeps it.
+stored as prediction <id>: the next run with this config is scored against it
+$ uv run tula recommend grid_shuffle --sla 2m --dry-run --db demo.db
+test 2 workers: the cheapest smaller count whose guarded runtime meets the limit; at its guarded runtime, 114s, it would cost no less than now: the margin protects the limit, not the saving
+
+grid_shuffle · 1 complete run · 6 × n2-standard-4, 2 executors × 2 cores per worker · Spark 4.0.0 · shuffle-heavy
+billing   window, the application's runtime, on a cluster that runs anyway, no minimum
+prices    Cloud Billing Catalog API, us-central1, on-demand, SKUs effective 2026-12-17; 6 workers + 1 master (n2-standard-4): $1.6397 per hour
+
+                    now: 6 workers, measured        trial: 2 workers, estimated
+runtime             45.2 s                          74.5 s to 88.6 s (point to range end)
+SLA 120.0 s         74.8 s headroom                 checked at 113.6 s, the range end +28.3%: 6.4 s headroom
+cost per run        $0.0206 (list price)            $0.0146 to $0.0173
+saving per run                                      $0.0033 to $0.0060 (16% to 29%)
+break-even runtime                                  105.5 s: any slower costs more than now
+
+ workers       runtime s   guarded s   cost per run $       vs now   break-even s  result
+       6            45.2           —           0.0206            —              —  current count
+       4       52.5–56.0        71.9    0.0171–0.0182    -17%…-11%           63.3  passes every check, #2 by cost
+>      2       74.5–88.6       113.6    0.0146–0.0173    -29%…-16%          105.5  TRIAL: the cheapest count that passes every check
+floor     29.0 s: driver time + the longest chain of dependent stages, each at its longest task; reported, never used to decide. It doesn't rule the SLA out
+optimum   2 workers at the point estimate with no margin (level A, analysis): the trial's count
+
+risks
+  - Meeting the SLA doesn't guarantee the saving: a 2-worker run that takes between 105.5 s (break-even) and 120.0 s (the SLA) meets the SLA but costs more than now; the guarded runtime, 113.6 s, is past break-even already. The margin protects the SLA, not the saving.
+  - One run is weak evidence: it can't show how much the runtime varies from run to run.
+  - Assumed: the same code, input size, machine type, executor layout and partition settings; fixed executors; a dedicated cluster; list prices. Unchecked: shuffle disk and output equivalence.
+evidence
+  level B: the range end, with the grid margin +28.3% for shuffle-heavy jobs on the SLA check (empirical, fitted in-sample on one Dataproc grid)
+  cost at the range end
+  guarded runtime is not a calibrated p95
+  two-number estimate
+  billing window
+verified  none yet: no trial of grid_shuffle has been scored, so every number above is measured or estimated
+
+dry run   nothing stored. Without --dry-run, tula recommend records this 2-worker trial as a prediction, and the first 2-worker run to start after that is scored against it.
+$ uv run tula accuracy --db demo.db
+grid_shuffle
+  open <id>: 4 workers, predicted 52.5–56.0 s, guarded 71.9 s against the SLA 85.0 s: no run has checked it yet
+
+1 trial prediction from tula recommend: 0 scored, 0 failed, 1 not yet checked
+  forecast accuracy   none yet: no scored trial with conditions held
+  guarded coverage    none yet: no scored trial with conditions held
+  SLA compliance      none yet: no checked trial with an SLA
+  realized saving     none yet: no scored trial with conditions held, on the prices and basis it was predicted on
+
+tula accuracy --research adds the replay backtest and the validation check tables
+$ uv run python replay_trial.py
+wrote work/trial/application_1797602894442_0027: the recorded run application_1797602894442_0027, every time moved <days>, from 2026-12-18T14:50:27+00:00 to <now>; durations and event order unchanged
+$ uv run tula ingest work/trial --db demo.db
+added  application_1797602894442_0027  grid_shuffle  54.1s  complete 100%  shuffle-heavy (1.174 shuffle bytes per input byte)
+scored <id>: 4 workers, predicted 52.5–56.0 s, actual 54.1 s (inside the predicted range, +3.0% against the point estimate)
+       SLA 85.0 s met · cost $0.0176 against $0.0206 before: a verified saving of $0.0030 (14%) on one run, list price × measured runtime, window basis · conditions held. One run is not a repeatable saving; the bill may differ.
+1 run added, 0 already stored, 0 skipped
+next: tula recommend grid_shuffle
+$ uv run tula accuracy grid_shuffle --db demo.db
+grid_shuffle
+  scored <id>: 4 workers, predicted 52.5–56.0 s, actual 54.1 s (inside the predicted range, +3.0% against the point estimate)
+         SLA 85.0 s met · cost $0.0176 against $0.0206 before: a verified saving of $0.0030 (14%) on one run, list price × measured runtime, window basis · conditions held. One run is not a repeatable saving; the bill may differ.
+
+1 trial prediction from tula recommend: 1 scored, 0 failed, 0 not yet checked
+  forecast accuracy   MAPE 2.9% against the point estimate over 1 scored trial with conditions held; 1 inside the predicted range
+  guarded coverage    1 of 1 ran within the guarded runtime, the range end with the margin: not a calibrated p95
+  SLA compliance      1 of 1 checked trials met their SLA; 0 late, 0 failed
+  realized saving     $0.0030, 14% of the baseline cost, over 1 trial run with conditions held: list price × measured runtime on the window basis, one run each, not the bill
+
+tula accuracy --research adds the replay backtest and the validation check tables
+$ uv run tula recommend grid_shuffle --dry-run --db demo.db
+keep: no smaller count passes every check
+
+grid_shuffle · 1 complete run · 4 × n2-standard-4, 2 executors × 2 cores per worker · Spark 4.0.0 · shuffle-heavy
+billing   window, the application's runtime, on a cluster that runs anyway, no minimum
+prices    Cloud Billing Catalog API, us-central1, on-demand, SKUs effective 2026-12-17; 4 workers + 1 master (n2-standard-4): $1.1712 per hour
+
+                    now: 4 workers, measured
+runtime             54.1 s
+SLA 85.0 s          30.9 s headroom
+cost per run        $0.0176 (list price)
+
+ workers       runtime s   guarded s   cost per run $       vs now   break-even s  result
+       6       44.8–46.9        60.2           0.0214         +21%           38.6  rejected: no cheaper than the baseline
+       4            54.1           —           0.0176            —              —  current count
+       2       75.6–82.1       105.3    0.0148–0.0160     -16%…-9%           90.2  rejected: guarded runtime over the SLA
+floor     29.2 s: driver time + the longest chain of dependent stages, each at its longest task; reported, never used to decide. It doesn't rule the SLA out
+optimum   2 workers at the point estimate with no margin (level A, analysis): 75.6 s, $0.0148 (-16%); not the trial: guarded runtime over the SLA
+
+risks
+  - One run is weak evidence: it can't show how much the runtime varies from run to run.
+evidence
+  level B: the range end, with the grid margin +28.3% for shuffle-heavy jobs on the SLA check (empirical, fitted in-sample on one Dataproc grid)
+  cost at the range end
+  guarded runtime is not a calibrated p95
+  two-number estimate
+  billing window
+verified  1 trial scored, 0 failed; latest <id>: 54.1 s against 52.5 s estimated (+3.0%), conditions held. tula accuracy grid_shuffle lists them.
+
+next      nothing to test now: ingest new runs as they happen, and run recommend again when the code, the input or the SLA changes

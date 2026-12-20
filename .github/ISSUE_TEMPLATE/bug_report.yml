@@ -1,0 +1,26 @@
+name: Bug report
+description: Report a reproducible Tula problem
+title: "Bug: "
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: "Never submit credentials, customer data, or unsanitized Spark event logs."
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happened?
+      description: Include the command, expected result, and actual result.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: How can we reproduce it?
+      description: Use synthetic data or a reviewed sanitized excerpt.
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Tula, Python, and Spark versions

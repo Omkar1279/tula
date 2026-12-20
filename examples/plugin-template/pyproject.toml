@@ -1,0 +1,13 @@
+[project]
+name = "tula-example-prices"
+version = "0.1.0"
+description = "A minimal third-party price provider for Tula: copy it to start a plugin."
+requires-python = ">=3.12"
+dependencies = ["tula>=0.1.0a1,<0.2"]
+
+[project.entry-points."tula.prices"]
+example = "tula_example_prices:ExamplePrices"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"

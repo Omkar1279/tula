@@ -1,0 +1,12 @@
+# Per-core speed (relative to the reference machine, all cores busy) and gamma per machine type.
+# Fitted on 2026-12-18 from 24 benchmark runs.
+source = "benchmarks/hardware_job on Dataproc, 2026-12-18"
+reference = "n2-standard-4"
+
+[machines]
+"c3-standard-4" = { speed = 1.389, gamma = 0.68 }
+"e2-standard-4" = { speed = 0.84, gamma = 0.79 }
+"n2-standard-4" = { speed = 1.0, gamma = 0.77 }
+"n2-standard-8" = { speed = 0.912, gamma = 0.82 }
+"n2d-standard-4" = { speed = 1.417, gamma = 0.78 }
+"t2d-standard-4" = { speed = 2.318, gamma = 0.52 }

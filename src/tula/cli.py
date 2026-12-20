@@ -1,0 +1,509 @@
+"""Command line, one responsibility each: ingest measures runs and checks the predictions they are trials of;
+recommend decides and records the trial prediction (--dry-run records nothing); accuracy reports checked predictions.
+predict, deprecated, is a what-if that records nothing. Every runtime, cost and decision comes from the library
+(model.decide, model.cost); this module resolves settings and prints."""
+import hashlib
+from importlib.metadata import version as package_version
+import json
+import re
+import sqlite3
+import statistics
+from pathlib import Path
+
+import msgspec
+import typer
+from msgspec.structs import replace
+
+from . import model, plugins, store
+from .schema import Config, Job, Settings
+
+app = typer.Typer(add_completion=False, no_args_is_help=True, pretty_exceptions_enable=False,
+                  help="Know what a data job will cost before you run it.")
+
+
+@app.callback(invoke_without_command=True)
+def main(version: bool = typer.Option(False, "--version", is_eager=True, help="Show the installed Tula version.")):
+    if version:
+        typer.echo(package_version("tula"))
+        raise typer.Exit()
+DB = typer.Option(None, help="The SQLite history [default: from tula.toml, else tula.db].")
+CONFIG = typer.Option(Path("tula.toml"), "--config", help="Optional settings file.")
+money = lambda x: "no price" if x is None else f"${x:.4f}"
+plural = lambda n, word: f"{n} {word}{'s' * (n != 1)}"
+span = lambda lo, hi, f, between="–": f(lo) if f(lo) == f(hi) else f"{f(lo)}{between}{f(hi)}"  # one value when they print alike
+HINTS = {  # what to do about each input decide() can't use, keyed by its words
+    "no complete run": "Tula plans from runs at least 99% complete: ingest a complete run of this job.",
+    "dynamic allocation": "Tula plans from fixed-executor runs only, and this job has none: with dynamic allocation the "
+                          "task slots changed while it ran, so its fixed and parallel time can't be separated.",
+    "no price": "Name a machine type the price file lists. Runs keep the type they were ingested with, so for the workers "
+                "ingest the logs into a new database (--db) with --instance-type; for the master, set master in tula.toml."}
+
+
+def seconds(text: str) -> float:
+    """A duration such as 85s, 120m or 2h, in seconds; a bare number is seconds."""
+    m = re.fullmatch(r"\s*(\d+(?:\.\d*)?)\s*(s|m|min|h)?\s*", text)
+    if not m or not float(m[1]):
+        raise typer.BadParameter(f"{text!r} is not a positive duration such as 85s, 120m or 2h (a bare number is seconds)")
+    return float(m[1]) * {"s": 1, "m": 60, "min": 60, "h": 3600}[m[2] or "s"]
+
+
+def share(text: str) -> float:
+    """A margin such as 10% or 0.1."""
+    m = re.fullmatch(r"\s*(\d+(?:\.\d*)?)\s*(%?)\s*", text)
+    if not m:
+        raise typer.BadParameter(f"{text!r} is not a margin of zero or more, such as 10% or 0.1")
+    if not m[2] and float(m[1]) >= 1:
+        raise typer.BadParameter(f"{text!r} would be a margin of {float(m[1]):.0%}: write {m[1]}% or {float(m[1]) / 100:g}")
+    return float(m[1]) / (100 if m[2] else 1)
+
+
+def fail(message: str):
+    typer.echo(message, err=True)
+    raise typer.Exit(1)
+
+
+def _setup(config: Path, db: Path | None, write: bool = False):
+    """Settings, the history, the prices and the billing basis, each checked before any command uses them. Only a
+    command that records opens the history for writing; the rest open it read-only, so they can't change it."""
+    try:
+        cfg = Settings.load(config)
+    except msgspec.DecodeError as e:
+        fail(f"{config}: {e}")
+    prices = plugins.load("prices", cfg.price_provider).prices(cfg.prices)
+    billing = model.Billing(cfg.billing, cfg.cluster_overhead_s, cfg.master)
+    try:
+        model.billed_terms(billing, prices)
+    except ValueError as e:
+        fail(f"{config}: billing: {e}. Give cluster_overhead_s with billing = \"lifecycle\" only.")
+    try:
+        return cfg, store.connect(db or cfg.db, readonly=not write), prices, billing
+    except store.UnsupportedSchemaError as e:
+        fail(str(e))
+    except sqlite3.OperationalError:
+        fail(f"no history at {db or cfg.db}: ingest event logs first: tula ingest <folder>")
+
+
+def _instances(prices: dict) -> dict | None:
+    """The measured machine factors the price file names; without them, machine types are assumed equal per core."""
+    return model.data(f"instances/{prices['instances']}") if prices.get("instances") else None
+
+
+def _runs(con, job: str) -> tuple[list, list]:
+    """The job's basis runs (none when no run is complete) and every stored run of it; an unknown job is an error."""
+    every = store.runs(con)
+    mine = [p for p in every if p.job == job]
+    if not mine:
+        jobs = sorted({p.job for p in every})
+        fail(f"no runs of {job!r} in this history; " + (f"its jobs: {', '.join(jobs)}" if jobs else
+                                                         "ingest its event logs first: tula ingest <folder>"))
+    try:
+        return model.basis(mine, job), mine
+    except ValueError:
+        return [], mine
+
+
+def _clock(t0: float):
+    """A duration formatter in one unit for a whole report, chosen from the current runtime, and the unit."""
+    unit, div = ("s", 1) if t0 < 600 else ("min", 60) if t0 < 36000 else ("h", 3600)
+    return (lambda x, u=True: "—" if x is None else f"{x / div:.1f}" + (f" {unit}" if u else "")), unit
+
+
+def _basis(b: model.Billing, prices: dict) -> str:
+    overhead, minimum = model.billed_terms(b, prices)
+    what = {"window": "the application's runtime, on a cluster that runs anyway",
+            "lifecycle": f"a cluster per run: the application's runtime + {overhead:.0f} s of cluster overhead per node",
+            "window+min": "the application's runtime (the interim default; set billing in tula.toml)"}[b.basis]
+    return f"{b.basis}, {what}, " + (f"at least {minimum:.0f} s per node" if minimum else "no minimum")
+
+
+@app.command()
+def ingest(paths: list[Path], db: Path = DB, config: Path = CONFIG,
+           instance_type: str = typer.Option(None, help="Machine type the runs used; event logs don't record it [default: "
+                                             "the job's instance_type in tula.toml, else instance_type there].")):
+    """Read Spark event logs, score their completeness, store each run once and check the predictions they are trials of.
+    Exit 1 when no input was stored or already stored: every one skipped, or none found."""
+    cfg, con, prices, billing = _setup(config, db, write=True)
+    collector = plugins.load("collectors", cfg.collector)
+    (logs, skipped), added, stored = collector.find(paths), [], [0, 0]  # stored: new runs, runs already in the history
+    for files in logs:
+        try:
+            p = collector.collect(files, instance_type)
+        except (ValueError, OSError) as e:
+            skipped.append((files[0], str(e)))
+            continue
+        machine = p.config.instance_type or cfg.jobs.get(p.job, Job()).instance_type or cfg.instance_type
+        if not machine:
+            skipped.append((files[0], f"{p.job}'s machine type is unknown, since event logs don't record it: pass "
+                                      f"--instance-type, or set instance_type under [jobs.{p.job}] in {config}"))
+            continue
+        p, s = replace(p, config=replace(p.config, instance_type=machine)), p.shape()
+        before = store.trial(con, p)  # the prediction this run is a trial of, and the run that checks it until now
+        new = store.add_run(con, p, model.cost(p.config, p.runtime_s, prices, billing))
+        stored[not new] += 1
+        typer.echo(f"{'added ' if new else 'exists'} {p.app_id}  {p.job}  {p.runtime_s:.1f}s  complete {p.completeness:.0%}  "
+                   f"{s['class']} ({s['shuffle_ratio']} shuffle bytes per input byte)")
+        for problem in p.problems:
+            typer.echo(f"       - {problem}")
+        for row in store.predictions(con, scored_app_id=p.app_id) if new else ():
+            typer.echo(_score(row, billing, prices))
+        if new and before and before[1] and before[2]:
+            typer.echo(f"       takes prediction {before[0]} from {before[1]}, which started later and now checks none")
+        if new and (why := store.unscored(con, p)):
+            typer.echo(f"       checks no prediction: {why}")
+        added += [p.job] if new and p.completeness >= model.MIN_COMPLETENESS else []
+    for path, why in skipped:
+        typer.echo(f"skipped {path}: {why}")
+    typer.echo(f"{plural(stored[0], 'run')} added, {stored[1]} already stored, {len(skipped)} skipped")
+    if not sum(stored):
+        fail("nothing ingested: " + ("every input was skipped" if skipped else "no Spark event logs found"))
+    if added:
+        job = added[0] if len(set(added)) == 1 else "<job>"
+        typer.echo(f"next: tula recommend {job}" + ("" if cfg.jobs.get(job, Job()).sla_s else " --sla <runtime limit, e.g. 2h>"))
+
+
+def _price_fingerprint(prices: dict) -> str:
+    """Fingerprint the actual values, not just the price file's source label."""
+    return hashlib.sha256(json.dumps(prices, sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest()
+
+
+def _priced_otherwise(src: dict, billing: model.Billing, prices: dict) -> list[str]:
+    """The billing basis and price file a prediction was made on, where they differ from today's or weren't recorded:
+    its baseline cost can't be compared with a trial priced today."""
+    changed = [src.get(k, f"unrecorded {k}") for k, now in (("billing", billing.basis), ("prices", prices["source"]))
+               if src.get(k) != now]
+    if src.get("price_fingerprint") != _price_fingerprint(prices):
+        changed.append("different or unrecorded price values")
+    if "master" not in src or src["master"] != billing.master:
+        changed.append("different or unrecorded master type")
+    if "cluster_overhead_s" not in src or src["cluster_overhead_s"] != billing.overhead_s:
+        changed.append("different or unrecorded cluster overhead")
+    return changed
+
+
+def _score(row: tuple, billing: model.Billing, prices: dict) -> str:
+    """A stored prediction and what checked it: what was estimated, what was measured, and what that verifies. A
+    what-if that tula predict stored before what-ifs became read-only shows its point and empirical bound, never a
+    range. The trial's cost is priced now, and compared with the baseline only on the basis and prices it was made on."""
+    pid, _, kind, status, config, p50, p95, _, actual, _, changed, current, sources = row
+    c, src, (t, _) = msgspec.json.decode(config, type=Config), json.loads(sources), _clock(p50)
+    low, high, sla = *src.get("range", (p50, p95)), src.get("sla_s")
+    head = f"{status} {pid}: {c.workers} workers, " + (f"what-if point {t(p50)}, empirical upper {t(p95)}" if kind ==
+                                                       "predict" else f"predicted {t(low, False)}–{t(high)}")
+    if status == "failed":
+        return f"failed {pid}: the {c.workers}-worker trial is incomplete ({', '.join(json.loads(changed))}): it counts " \
+               "as a failed trial, and a later retry doesn't erase it"
+    if status != "scored":
+        return head + ("" if kind == "predict" else f", guarded {t(p95)}" + (f" against the SLA {t(sla)}" if sla else "")) + \
+            (": no run has checked it yet" if status == "open" else ": runs that start after a newer prediction for "
+             "this count check that one; a run that started before it still checks this one")
+    where = "" if kind == "predict" else "inside the predicted range, " if low <= actual <= high else \
+        "above the range, " if actual > high else "below the range, "
+    held = "conditions held" if changed == "[]" else "conditions changed: " + ", ".join(json.loads(changed))
+    line = f"{head}, actual {t(actual)} ({where}{actual / p50 - 1:+.1%} against the point estimate)\n       "
+    if sla is not None:
+        line += f"SLA {t(sla)} {'met' if actual <= sla else 'MISSED'} · "
+    spent, other = model.cost(c, actual, prices, billing), _priced_otherwise(src, billing, prices)
+    if spent is not None and other:
+        line += f"cost {money(spent)} on the {billing.basis} basis, not compared with before: the prediction was " \
+                f"made on {' and '.join(other)} · "
+    elif spent is not None and current:
+        line += f"cost {money(spent)} against {money(current)} before: " + (
+            f"a verified saving of {money(current - spent)} ({1 - spent / current:.0%})" if spent < current
+            else f"no saving ({spent / current - 1:+.0%})") + f" on one run, list price × measured runtime, " \
+            f"{billing.basis} basis · "
+    return line + held + ". One run is not a repeatable saving; the bill may differ."
+
+
+@app.command(hidden=True, deprecated=True)
+def predict(job: str, workers: int = typer.Option(None), machine: str = typer.Option(None), db: Path = DB,
+            config: Path = CONFIG,
+            partition_mb: int = typer.Option(None, help="Input split and AQE target size.")):
+    """Deprecated: use tula recommend JOB --dry-run. A what-if, never stored, so it can't supersede or take the score
+    of a trial prediction. With only the worker count changed, its numbers are decide()'s, the ones tula recommend
+    prints; a machine-type or partition what-if uses the stage estimator, experimental and outside the supported worker-count trial."""
+    cfg, con, prices, billing = _setup(config, db)
+    constants, (runs, _) = model.data("constants"), _runs(con, job)
+    if not runs:
+        fail(f"no complete run of {job!r}: {HINTS['no complete run']}")
+    c, p = runs[0].config, runs[-1]
+    size = (partition_mb << 20) if partition_mb else None
+    new = replace(model.move(c, machine or c.instance_type, prices["machines"]), workers=workers or c.workers,
+                  input_split_bytes=size or c.input_split_bytes, shuffle_partition_bytes=size or c.shuffle_partition_bytes)
+    t, current = _clock(p.runtime_s)[0], model.current_cost(runs, prices, billing)
+    typer.echo(f"{job}: {p.shape()['class']}, {len(runs)} run(s) at the current config, Spark {p.engine_version}, "
+               f"{c.workers} x {c.instance_type}")
+    typer.echo(f"model constants: {constants['source']}; prices: {prices['source']}; billing: {_basis(billing, prices)}")
+    typer.echo(f"  current:   {c.workers} workers, {c.input_split_bytes >> 20}/{c.shuffle_partition_bytes >> 20} MB  "
+               f"{t(statistics.median(p.runtime_s for p in runs))} measured  {money(current)} per run")
+    if replace(new, workers=c.workers) == c:  # only the worker count changes: the worker-count estimate, as recommend's row
+        d = model.decide(runs, [new.workers], None, prices, constants, billing=billing)
+        r = next((r for r in d.rows if r["workers"] == new.workers), {"point": None, "reason": d.why})
+        typer.echo(f"  what-if:   {plural(new.workers, 'worker')}  " + (f"not estimated: {r['reason']}" if r["point"] is None else
+                   f"{span(r['low'], r['high'], t, ' to ')}, point {t(r['point'])} (two-number estimate, the same as tula "
+                   f"recommend's row)  {span(r['cost_point'], r['cost'], money, ' to ')} per run" + (
+                       "" if r["break_even"] is None else f", break-even {t(r['break_even'])}") + (
+                       ", more workers than now: an extrapolation, never a trial" if new.workers > c.workers else "")))
+    else:
+        p50, p95 = model.estimate(runs, new, constants, store.residuals(con, job), _instances(prices), prices["machines"])
+        typer.echo(f"  what-if:   {new.workers} x {new.instance_type}, {new.input_split_bytes >> 20}/"
+                   f"{new.shuffle_partition_bytes >> 20} MB  point {t(p50)}, upper {t(p95)} (stage estimator, experimental: "
+                   f"machine type and partition size are outside the supported worker-count trial; empirical bound, p95 coverage unvalidated)  "
+                   f"{money(model.cost(new, p50, prices, billing))} per run")
+    typer.echo("not stored: a what-if is never a trial prediction. tula recommend JOB --dry-run shows every count; "
+               "tula recommend records the trial")
+
+
+@app.command()
+def recommend(job: str,
+              sla: float = typer.Option(None, parser=seconds, help="Runtime limit, such as 85s, 120m or 2h (a bare number "
+                                        "is seconds), met by the guarded runtime [default: the job's sla_s in tula.toml]."),
+              margin: float = typer.Option(None, parser=share, help="Margin on the SLA check, such as 10% [default: the "
+                                           "grid preset for the job's class, fitted in-sample on one Dataproc grid]."),
+              explain: bool = typer.Option(False, "--explain", help="Every count's numbers, the economics and the evidence."),
+              db: Path = DB, config: Path = CONFIG,
+              max_vcpus: int = typer.Option(None, help="vCPU quota for the cluster, masters included [default: max_vcpus "
+                                            "in tula.toml]."),
+              dry_run: bool = typer.Option(False, "--dry-run", help="The same report, with nothing recorded: the history "
+                                           "is opened read-only, so a pending trial keeps its prediction.")):
+    """Test a smaller worker count, keep the current one, or say what is missing (see docs/model.md). Only the worker
+    count changes. A count to test is recorded as the trial prediction, its point estimate as p50 and its guarded
+    runtime as the upper value, to be checked by the next run with it; --dry-run records nothing."""
+    cfg, con, prices, billing = _setup(config, db, write=not dry_run)
+    constants, (runs, every) = model.data("constants"), _runs(con, job)
+    sla = sla if sla is not None else cfg.jobs.get(job, Job()).sla_s
+    c, p = (runs or every)[-1].config, (runs or every)[-1]
+    if cfg.workers and any(w < 1 for w in cfg.workers):
+        fail(f"{config}: workers must be positive integers")
+    quota = max_vcpus if max_vcpus is not None else cfg.max_vcpus
+    if quota is not None and quota < 1:
+        fail(f"{config}: max_vcpus must be a positive integer")
+    d = model.decide(runs, cfg.workers or list(range(prices["min_workers"], c.workers + 1)), sla, prices, constants,
+                     store.residuals(con, job), _instances(prices), quota, billing, margin)
+    typer.echo(f"{d.verdict}{f' {d.workers} workers' if d.verdict == 'test' else ''}: {d.why}")
+    cls, rate = p.shape()["class"], model.rate(c, prices, billing.master)
+    typer.echo(f"\n{job} · {plural(len(runs), 'complete run')} · {c.workers} × {c.instance_type}, "
+               f"{plural(c.executors_per_node, 'executor')} × {plural(c.cores_per_executor, 'core')} per worker · "
+               f"Spark {p.engine_version} · {cls}")
+    typer.echo(f"billing   {_basis(billing, prices)}")
+    typer.echo(f"prices    {prices['source']}" + ("" if rate is None else f"; {plural(c.workers, 'worker')} + "
+               f"{prices['master_nodes']} master ({billing.master or c.instance_type}): {money(rate * 3600)} per hour"))
+    t, unit = _clock(d.analysis.get("runtime_s") or p.runtime_s)
+    if d.verdict == "inspect only":
+        for r in every[-3:]:
+            typer.echo(f"measured  {r.app_id}: {t(r.runtime_s)}, complete {r.completeness:.0%}, "
+                       f"{money(model.cost(r.config, r.runtime_s, prices, billing) if rate else None)}" +
+                       "".join(f"\n          - {x}" for x in r.problems))
+        typer.echo(f"next      {next((h for k, h in HINTS.items() if k in d.why), 'see docs/model.md for the supported setup.')}")
+        return
+    a, rows = d.analysis, {r["workers"]: r for r in d.rows}
+    t0, c0, trial = a["runtime_s"], a["baseline_cost"], rows[d.workers] if d.verdict == "test" else None
+    numbers = [("", f"now: {plural(c.workers, 'worker')}, measured", trial and f"trial: {plural(d.workers, 'worker')}, estimated"),
+               ("runtime", t(t0), trial and span(trial["point"], trial["high"], t, " to ") + " (point to range end)")]
+    if sla is not None:
+        numbers.append((f"SLA {t(sla)}", f"{t(sla - t0)} headroom" if t0 <= sla else f"{t(t0 - sla)} over",
+                        trial and f"checked at {t(trial['guarded'])}, the range end {a['margin']:+.1%}: "
+                                  f"{t(sla - trial['guarded'])} headroom"))
+    numbers.append(("cost per run", f"{money(c0)} (list price)", trial and span(trial["cost_point"], trial["cost"], money, " to ")))
+    if trial:
+        numbers += [("saving per run", "", f"{span(c0 - trial['cost'], c0 - trial['cost_point'], money, ' to ')} ("
+                     f"{span(trial['saving'] / c0, 1 - trial['cost_point'] / c0, lambda x: f'{x:.0%}', ' to ')})"),
+                    ("break-even runtime", "", f"{t(trial['break_even'])}: any slower costs more than now")]
+    typer.echo("")
+    for label, now, estimate in numbers:
+        typer.echo(f"{label:20}{now:32}{estimate or ''}".rstrip())
+    typer.echo(f"\n{'workers':>8}  {'runtime ' + unit:>14}  {'guarded ' + unit:>10}  {'cost per run $':>15}  {'vs now':>11}  "
+               f"{'break-even ' + unit:>13}  result")
+    for r in d.rows:
+        if r["point"] is None:
+            typer.echo(f"{r['workers']:8}  {'':73}  rejected: {r['reason']}")
+            continue
+        now = r["workers"] == c.workers
+        result = "current count" if now else f"rejected: {r['reason']}" if r["reason"] else \
+            "TRIAL: the cheapest count that passes every check" if r is trial else f"passes every check, #{r['rank']} by cost"
+        below = " (point estimate below the floor)" if r["point"] < a.get("floor_s", 0) else ""
+        typer.echo(f"{'>' if r is trial else ' '}{r['workers']:7}  {span(r['low'], r['high'], lambda x: t(x, False)):>14}  "
+                   f"{'—' if now else t(r['guarded'], False):>10}  {span(r['cost_point'], r['cost'], lambda x: f'{x:.4f}'):>15}  "
+                   f"{'—' if now else span(r['cost_point'] / c0 - 1, r['cost'] / c0 - 1, lambda x: f'{x:+.0%}', '…'):>11}  "
+                   f"{'—' if now else 'never' if r['break_even'] is None else t(r['break_even'], False):>13}  {result}{below}")
+    if "floor_s" in a:
+        typer.echo(f"floor     {t(a['floor_s'])}: driver time + the longest chain of dependent stages, each at its longest "
+                   "task; reported, never used to decide" + ("" if sla is None else ". The SLA is below it, so no worker "
+                   "count can meet it" if sla < a["floor_s"] else ". It doesn't rule the SLA out"))
+    if a["optimum"] is not None:
+        o = rows[a["optimum"]]
+        why = "the current count" if o["workers"] == c.workers else "the trial's count" if o is trial else \
+            f"{t(o['point'])}, {money(o['cost_point'])} ({o['cost_point'] / c0 - 1:+.0%}); not the trial: " + \
+            (o["reason"] or ("no SLA was given" if sla is None else f"#{o['rank']} by cost at the range end"))
+        typer.echo(f"optimum   {plural(o['workers'], 'worker')} at the point estimate with no margin (level A, analysis): {why}")
+    _risks(job, d, sla, trial, cls, len(runs), t)
+    _verified(con, job, t)
+    if explain:
+        _explain(d, billing, prices, sla, t)
+    if trial and dry_run:
+        typer.echo(f"\ndry run   nothing stored. Without --dry-run, tula recommend records this {d.workers}-worker trial as a "
+                   f"prediction, and the first {d.workers}-worker run to start after that is scored against it.")
+    elif trial:
+        n = replace(c, workers=d.workers)
+        pid = store.add_prediction(con, job, "recommend", n, [p.app_id for p in runs], runs[0].input_bytes, trial["point"],
+                                   trial["guarded"], trial["cost_point"], c0, {
+                                       "prices": prices["source"], "constants": constants["source"], "estimate":
+                                       "two-number", "range": [trial["low"], trial["high"]], "sla_s": sla,
+                                       "margin": a["margin"], "billing": billing.basis,
+                                       "price_fingerprint": _price_fingerprint(prices), "master": billing.master,
+                                       "cluster_overhead_s": billing.overhead_s})
+        needs = "" if cfg.jobs.get(job, Job()).instance_type or cfg.instance_type else f" --instance-type {c.instance_type}"
+        typer.echo(f"\nverify\n  1. Run {job} once on {d.workers} workers, everything else unchanged, with these Spark settings:"
+                   f"\n     {plugins.load('adapters', cfg.adapter).settings(n)}"
+                   f"\n  2. tula ingest <that run's event log>{needs}"
+                   f"\n     The first {d.workers}-worker run to start after now is scored against prediction {pid}: its "
+                   f"runtime against the range, the SLA, and its cost against now.\n  Rerunning tula recommend for {job} "
+                   f"replaces this prediction only for runs that start after that: a trial already running keeps it.")
+        typer.echo(f"stored as prediction {pid}: the next run with this config is scored against it")
+    else:
+        typer.echo("\nnext      " + (
+            f"give a runtime limit, such as --sla 2h, or sla_s under [jobs.{job}] in tula.toml, to get a trial"
+            if sla is None else "the current count misses the SLA already, and Tula never tests a larger count: raise the "
+            "limit or speed the job up. List larger counts in workers in tula.toml to see where the point estimate meets it "
+            "(analysis only)" if d.verdict == "no supported downsizing decision" else
+            f"no count below the current {c.workers} is allowed: workers in tula.toml, else from the price file's minimum, "
+            f"{prices['min_workers']}" if not any(r["workers"] < c.workers for r in d.rows) else "nothing to test now: "
+            "ingest new runs as they happen, and run recommend again when the code, the input or the SLA changes"))
+
+
+def _risks(job: str, d: model.Decision, sla: float | None, trial: dict | None, cls: str, runs: int, t) -> None:
+    risks = []
+    if trial and trial["break_even"] < sla:
+        risks.append(f"Meeting the SLA doesn't guarantee the saving: a {d.workers}-worker run that takes between "
+                     f"{t(trial['break_even'])} (break-even) and {t(sla)} (the SLA) meets the SLA but costs more than now" +
+                     (f"; the guarded runtime, {t(trial['guarded'])}, is past break-even already" if trial["loses_saving"]
+                      else "") + ". The margin protects the SLA, not the saving.")
+    if cls != "shuffle-heavy":
+        risks.append(f"{job} is {cls}: the available validation covers shuffle-heavy jobs only, so this result is unvalidated for its class.")
+    if runs == 1:
+        risks.append("One run is weak evidence: it can't show how much the runtime varies from run to run.")
+    if trial:
+        risks.append("Assumed: the same code, input size, machine type, executor layout and partition settings; fixed "
+                     "executors; a dedicated cluster; list prices. Unchecked: shuffle disk and output equivalence.")
+    typer.echo(("\nrisks\n" + "".join(f"  - {x}\n" for x in risks) if risks else "\n") + "evidence\n" +
+               "".join(f"  {x}\n" for x in d.evidence.split("; ")), nl=False)
+
+
+def _verified(con, job: str, t) -> None:
+    done = [r for r in store.predictions(con, job) if r[3] in ("scored", "failed")]
+    if not done:
+        typer.echo(f"verified  none yet: no trial of {job} has been scored, so every number above is measured or estimated")
+        return
+    pid, _, _, status, _, p50, _, _, actual, _, changed, *_ = done[-1]
+    typer.echo(f"verified  {len(done)} trial{'s' * (len(done) != 1)} scored, {sum(r[3] == 'failed' for r in done)} failed; "
+               f"latest {pid}: " + ("failed" if status == "failed" else f"{t(actual)} against {t(p50)} estimated "
+               f"({actual / p50 - 1:+.1%}), {'conditions held' if changed == '[]' else 'conditions changed'}") +
+               f". tula accuracy {job} lists them.")
+
+
+def _explain(d: model.Decision, b: model.Billing, prices: dict, sla: float | None, t) -> None:
+    a = d.analysis
+    overhead, minimum = model.billed_terms(b, prices)
+    typer.echo("\nhow these numbers are made (docs/model.md)")
+    if "fixed_s" in a:
+        typer.echo(f"  runtime    T(N) = B + A/N: B = {t(a['fixed_s'])} doesn't shrink with workers (driver, stage start-up, "
+                   f"tails); A = {a['work_s']:.1f} worker-s of work does. Warm-up read as either gives the range.")
+    typer.echo(f"  guarded    range end × (1 {a['margin']:+.1%}), checked against the SLA; cost is compared at the range end")
+    typer.echo(f"  cost       rate(N) × max(runtime + {overhead:.0f} s, {minimum:.0f} s), every node; now "
+               f"{money(a['baseline_cost'])} from the measured {t(a['runtime_s'])}")
+    typer.echo("  margins    SLA margin = SLA / range end − 1; cost margin = break-even / range end − 1, where break-even "
+               "= now's cost / rate(N) − overhead")
+    if "n_econ" in a:
+        typer.echo(f"  economics  N_econ = √(A·r / (B + overhead)) = {a['n_econ']:.2f} ({a['economic_shape']}), r = master / "
+                   f"worker price = {a['price_ratio']:.2f}; with the billing minimum {a['n_econ_billed'] or 0:.3g} "
+                   f"({a['billed_economic_shape']}){', which binds at some counts' if a['minimum_binds'] else ''}. "
+                   "Enumeration decides; the closed form explains.")
+    if sla is not None:
+        typer.echo(f"  N_SLA      {a['n_sla'] or 'no allowed count'} at the point estimate")
+    typer.echo(f"\n{'workers':>8} {'point':>7} {'low':>7} {'high':>7} {'guarded':>8} {'cost@pt':>8} {'cost@end':>8} "
+               f"{'saving':>8} {'b-even':>7} {'SLA m':>6} {'cost m':>6} {'rank':>4}  first rejection")
+    pct = lambda x: "—" if x is None else f"{x:+.0%}"
+    for r in d.rows:
+        if r["point"] is None:
+            typer.echo(f"{r['workers']:8} {'':93}  {r['reason']}")
+            continue
+        typer.echo(f"{r['workers']:8} {t(r['point'], False):>7} {t(r['low'], False):>7} {t(r['high'], False):>7} "
+                   f"{t(r['guarded'], False):>8} {r['cost_point']:8.4f} {r['cost']:8.4f} {r['saving']:+8.4f} "
+                   f"{t(r['break_even'], False):>7} {pct(r['sla_slack']):>6} {pct(r['cost_slack']):>6} "
+                   f"{r['rank'] or '':>4}  {r['reason'] or '—'}")
+
+
+@app.command()
+def accuracy(job: str = typer.Argument(None, help="Only this job's predictions [default: every job]."),
+             db: Path = DB, config: Path = CONFIG,
+             research: bool = typer.Option(False, "--research", help="Add the replay backtest and the validation check tables: "
+                                           "benchmark evidence on the stage estimator, not checked predictions.")):
+    """Checked predictions, read-only: each stored prediction and what checked it, then forecast accuracy, guarded
+    runtime coverage, SLA compliance and realized savings, each over its own trials."""
+    cfg, con, prices, billing = _setup(config, db)
+    if job:
+        _runs(con, job)  # a job the history doesn't hold is an error
+    rows = store.predictions(con, job)
+    for name in dict.fromkeys(r[1] for r in rows):
+        typer.echo(name + "".join("\n  " + _score(r, billing, prices).replace("\n", "\n  ") for r in rows if r[1] == name))
+    trials = [r for r in rows if r[2] == "recommend"]  # what-ifs that tula predict stored before 0.1 are listed only
+    done = [r for r in trials if r[3] in ("scored", "failed")]
+    held = [r for r in done if r[3] == "scored" and r[10] == "[]"]
+    src, failed = {r[0]: json.loads(r[12]) for r in rows}, sum(r[3] == "failed" for r in done)
+    sla = [(r, src[r[0]]["sla_s"]) for r in done if src[r[0]].get("sla_s") is not None]
+    paid = [(r[11], model.cost(msgspec.json.decode(r[4], type=Config), r[8], prices, billing)) for r in held
+            if r[11] and not _priced_otherwise(src[r[0]], billing, prices)]
+    paid = [(before, after) for before, after in paid if after is not None]
+    saved, before = sum(b - a for b, a in paid), sum(b for b, _ in paid)
+    inside = sum(lo <= r[8] <= hi for r in held for lo, hi in [src[r[0]].get("range", (r[5], r[6]))])
+    yet = "none yet: no scored trial with conditions held"
+    typer.echo(("\n" if rows else "") + (f"{plural(len(trials), 'trial prediction')} from tula recommend: "
+               f"{len(done) - failed} scored, {failed} failed, {len(trials) - len(done)} not yet checked" if trials else
+               f"no trial predictions{f' of {job}' if job else ''} yet: tula recommend stores one when it proposes a trial")
+               + (f"; {plural(len(rows) - len(trials), 'what-if')} stored by tula predict before 0.1, listed and left out"
+                  if len(rows) > len(trials) else ""))
+    if trials:
+        typer.echo("  forecast accuracy   " + (f"MAPE {statistics.mean(abs(r[5] - r[8]) / r[8] for r in held):.1%} "
+                   f"against the point estimate over {plural(len(held), 'scored trial')} with conditions held; {inside} "
+                   "inside the predicted range" if held else yet))
+        typer.echo("  guarded coverage    " + (f"{sum(r[8] <= r[6] for r in held)} of {len(held)} ran within the guarded "
+                   "runtime, the range end with the margin: not a calibrated p95" if held else yet))
+        typer.echo("  SLA compliance      " + (f"{sum(r[3] == 'scored' and r[8] <= s for r, s in sla)} of {len(sla)} "
+                   f"checked trials met their SLA; {sum(r[3] == 'scored' and r[8] > s for r, s in sla)} late, "
+                   f"{sum(r[3] == 'failed' for r, _ in sla)} failed" if sla else "none yet: no checked trial with an SLA"))
+        typer.echo("  realized saving     " + (f"{money(saved)}, {saved / before:.0%} of the baseline cost, over "
+                   f"{plural(len(paid), 'trial run')} with conditions held: list price × measured runtime on the "
+                   f"{billing.basis} basis, one run each, not the bill" if paid else yet + ", on the prices and basis it was "
+                   "predicted on") +
+                   (f"; {len(held) - len(paid)} not compared: predicted on other or unrecorded prices or billing"
+                    if len(held) > len(paid) else ""))
+    if not research:
+        return typer.echo("\ntula accuracy --research adds the replay backtest and the validation check tables")
+    factors, machines = _instances(prices), prices["machines"]
+    runs, constants = store.runs(con), model.data("constants")
+    shape = {p.job: p.shape()["class"] for p in runs}
+    scored = [r for r in rows if r[8] and r[10] == "[]"]
+    if scored:
+        typer.echo("\nvalidation check on the scored predictions with conditions held, trials and what-ifs pooled (cost = list price x actual runtime, not billed cost; coverage of "
+                   "the stored upper value: a guarded runtime or an empirical bound, neither a calibrated p95)")
+        typer.echo(f"  {'class':14} {'n':>5} {'MAPE':>6} {'coverage':>9}   validation check")
+        for cls in sorted({shape[r[1]] for r in scored}):
+            of = [r for r in scored if shape[r[1]] == cls]
+            typer.echo(f"  {cls:14} " + model.gate1([abs(r[5] - r[8]) / r[8] for r in of], [r[8] <= r[6] for r in of]))
+    errors = {}
+    for name, change, _, _, predicted, actual in model.backtest(runs, factors, machines):
+        if job in (None, name):
+            errors.setdefault((name, change), []).append(abs(predicted - actual) / actual)
+    typer.echo(f"\nreplay backtest\n{'job':24} {'change':15} {'pairs':>5} {'MAPE':>6} {'worst':>6}")
+    for (name, change), e in sorted(errors.items()):
+        typer.echo(f"{name:24} {change:15} {len(e):5} {sum(e) / len(e):6.1%} {max(e):6.1%}")
+    if not errors:
+        typer.echo("none: the backtest predicts each run from the job's other complete runs")
+    if job:  # the held-out check pools every job of a class
+        return
+    held = sorted(model.held_out(runs, constants, factors, machines).items())
+    typer.echo(f"\n  {'class':14} {'n':>5} {'MAPE':>6} {'coverage':>9}   validation check, held out: each config's latest run, "
+               "against a nominal p95 split-conformal bound fitted on the others (same grid, not validated on new clusters)")
+    for cls, (e, covered) in held:
+        typer.echo(f"  {cls:14} " + model.gate1(e, covered))
+    if not held:
+        typer.echo("  none: it needs several configs of a job, each with more than one run")
