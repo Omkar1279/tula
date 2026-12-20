@@ -1,4 +1,4 @@
-"""Plugin seams (proposal §4): collectors turn engine telemetry into WorkloadProfiles, price providers return price
+"""Plugin seams: collectors turn engine telemetry into WorkloadProfiles, price providers return price
 files, engine adapters own the engine's settings and runtime model. Plugins register through entry points in the
 groups tula.collectors, tula.prices and tula.adapters; the first-party ones register the same way."""
 from importlib.metadata import entry_points

@@ -1,0 +1,27 @@
+name: Prediction accuracy feedback
+description: Share a sanitized comparison of a forecast and a trial
+title: "Prediction feedback: "
+labels: [prediction-feedback]
+body:
+  - type: markdown
+    attributes:
+      value: "Never submit credentials, customer data, or unsanitized Spark event logs. Use only reviewed, sanitized workload characteristics."
+  - type: textarea
+    id: measurements
+    attributes:
+      label: Prediction and observation
+      description: Include Spark version, baseline and trial worker counts, predicted runtime range, observed runtime, SLA, and estimated and observed costs where available. State the billing basis.
+    validations:
+      required: true
+  - type: textarea
+    id: configuration
+    attributes:
+      label: Relevant configuration
+      description: Include machine type, executor layout, partition settings, and any settings that changed between runs.
+    validations:
+      required: true
+  - type: textarea
+    id: workload
+    attributes:
+      label: Sanitized workload characteristics
+      description: Describe input size, shuffle volume, skew, run dates, and whether runs shared a cluster. Never paste raw logs.

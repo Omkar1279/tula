@@ -1,6 +1,6 @@
-"""The cost engine (docs/model.md §4; research 15 §3.2, §3.6, §7.5 and §7.6): billing bases, their boundaries, the
-current and candidate cost, break-even runtime, savings and affordable slowdown, checked against research 15's worked
-examples, the proposal's example, exact arithmetic and floats. Runtimes here are inputs, never forecasts."""
+"""The cost engine (docs/model.md §4; the worker-count analysis §3.2, §3.6, §7.5 and §7.6): billing bases, their boundaries, the
+current and candidate cost, break-even runtime, savings and affordable slowdown, checked against the worker-count analysis's worked
+examples, the original worked example, exact arithmetic and floats. Runtimes here are inputs, never forecasts."""
 from fractions import Fraction
 
 import pytest
@@ -11,7 +11,7 @@ from test_decision import four, grid, p
 
 prices = model.data("prices/gcp-us-central1")
 WINDOW, LEGACY = model.Billing("window"), model.Billing()
-STATED = model.Billing("lifecycle", overhead_s=275.0)  # research 14 §8: 120 s and 90 s assumed, 65 s measured
+STATED = model.Billing("lifecycle", overhead_s=275.0)  # the replay analysis §8: 120 s and 90 s assumed, 65 s measured
 NODE = 0.194236 + 4 * 0.01  # n2-standard-4 per hour, with the Dataproc fee on its 4 vCPUs
 example = next(r for r in grid() if r.app_id == "application_1797605853235_0003")  # shuffle, 6 workers, T0 = 45.194 s
 six, T0 = example.config, example.runtime_s
@@ -19,7 +19,7 @@ at = lambda n: replace(six, workers=n)
 
 
 def near(value, shown, digits):
-    """value prints as `shown` at `digits` decimals, the precision research 15 reports."""
+    """value prints as `shown` at `digits` decimals, the precision the worker-count analysis reports."""
     return round(value, digits) == shown
 
 
@@ -28,7 +28,7 @@ def costs_near(n, seconds, shown, b=WINDOW):
     return abs(model.cost(at(n), seconds, prices, b) - shown) <= model.rate(at(n), prices) * 0.05 + 0.5e-5
 
 
-def test_research15_worked_example_window():
+def test_worked_example_window():
     """§7.6, first-log-sla85-window.txt: C0, break-even per count, costs and savings at the reported runtimes."""
     c0 = model.cost(six, T0, prices, WINDOW)
     assert near(c0, 0.02058, 5) and c0 == model.current_cost([example], prices, WINDOW)
@@ -41,7 +41,7 @@ def test_research15_worked_example_window():
     assert near(1 - model.cost(at(4), 56.0, prices, WINDOW) / c0, 0.11, 2)  # the interim default: 11%
 
 
-def test_research15_worked_example_lifecycle():
+def test_worked_example_lifecycle():
     """§7.6 with 275 s billed on every node: C0, break-even at 4 and 2 workers, 8 never cheaper, the picks' savings."""
     c0 = model.cost(six, T0, prices, STATED)
     assert near(c0, 0.1458, 4)

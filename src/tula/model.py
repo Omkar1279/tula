@@ -18,15 +18,15 @@ from .schema import Config, Stage, WorkloadProfile
 from .spark import DEFAULTS, MIN_OVERHEAD, RESERVED_MEMORY
 
 MB = 2**20
-# Policy and model choices, each from the proposal or a research note; data that varies by cloud or platform lives in
+# Policy and model choices; data that varies by cloud or platform lives in
 # the price and instance files, and Spark's settings come from each run's log.
 MIN_COMPLETENESS = 0.99  # runs less complete are stored but never a basis (docs/model.md §2)
 MEMORY_HEADROOM = 0.8  # share of a task's execution memory a grown task may use (docs/model.md §2)
-LONE_LOAD = 0.5  # a hot partition's lone task: compare machine types at half load, one task per physical core (research/12)
+LONE_LOAD = 0.5  # a hot partition's lone task: compare machine types at half load, one task per physical core (the calibration data)
 SEARCH_GROWTH = 4  # with no vCPU quota set, search up to 4x the current cluster
 CONDITIONS = {"input_low": 0.8, "input_high": 1.25, "shuffle_change": 0.25, "shuffle_floor": 0.1}  # starting values
-GATE1 = {"predictions": 30, "mape": 0.25, "coverage": 0.9}  # proposal §6
-NAIVE = {"partition_bytes": 128 * MB, "partitions_per_node": 150}  # the volume-sizing baseline (research/01)
+GATE1 = {"predictions": 30, "mape": 0.25, "coverage": 0.9}  # the validation criteria
+NAIVE = {"partition_bytes": 128 * MB, "partitions_per_node": 150}  # the volume-sizing baseline
 GAMMA_GRID, BOOTSTRAP = np.arange(0, 1.01, 0.05), 2000  # fit resolution; resamples for savings intervals
 
 
@@ -63,7 +63,7 @@ _hot = lambda s, c: s.shuffle_read_bytes and s.size_deciles[-1] * s.shuffle_read
 
 
 class Move(NamedTuple):
-    """How work moves from the old config's machine type to the new one's (research/11): the per-core speed ratio at
+    """How work moves from the old config's machine type to the new one's (machine-type calibration): the per-core speed ratio at
     full load, and each side's slowdown exponent and vCPUs. Within one type it is just gamma: see same()."""
     gamma_old: float
     gamma_new: float
@@ -158,7 +158,7 @@ class Billing(NamedTuple):
     'lifecycle': a cluster per run, billed from creation to deletion. overhead_s, the provisioning, startup and
       teardown time outside the application, is required: measured or stated by the caller, never estimated here.
     'window+min': the minimum on the application window. It fits neither basis and stays the default of the decision,
-      the CLI and the replays until the basis is a setting (research 15 §14, step 6).
+      the CLI and the replays until the basis is selected explicitly.
     master: the master nodes' machine type; None prices them as the workers' type."""
     basis: str = "window+min"
     overhead_s: float | None = None
@@ -227,8 +227,8 @@ def move(c: Config, machine: str, machines: dict) -> Config:
 
 
 def search_space(c: Config, prices: dict, types: list[str], max_vcpus: int | None, sizes_mb: list[int]) -> list[Config]:
-    """Machine types, worker counts and partition sizes: the multi-config search, deferred (proposal §5) and used by no
-    command; benchmarks/decision_paths.py replays the rule `recommend` applied over it before decide(). Workers start
+    """Machine types, worker counts and partition sizes: an experimental multi-configuration search used by no
+    public command. Workers start
     at the platform's minimum, and the master nodes count against the vCPU quota; with no quota, the search goes up to
     SEARCH_GROWTH times the current cluster."""
     machines, floor, masters = prices["machines"], prices["min_workers"], prices["master_nodes"]
@@ -262,7 +262,7 @@ _dynamic = lambda p: p.extensions.get("spark", {}).get("dynamic_allocation", Fal
 def basis(profiles: list[WorkloadProfile], job: str) -> list[WorkloadProfile]:
     """The job's complete runs at its latest config: every prediction for the job starts from these. Runs with fixed
     executors come first: dynamic allocation starts executors as work arrives, which made a run 18% slower on
-    Dataproc (research/10)."""
+    Dataproc in the saved benchmark grid."""
     runs = [p for p in profiles if p.job == job and p.completeness >= MIN_COMPLETENESS]
     if not runs:
         raise ValueError(f"no complete run of {job!r}; ingest its event logs first")
@@ -306,7 +306,7 @@ def factors(instances: dict | None, machine: str, constants: dict) -> tuple[floa
 def transfer(old: str, new: str, gamma: float, instances: dict | None, machines: dict | None) -> Move:
     """How work moves from the old machine type to the new: measured speed and gamma for each (else equal speed and
     the given gamma), and vCPUs, since tasks slow down with the share of a node that is busy. A full 8-vCPU node is
-    then no slower per task than a full 4-vCPU one (research/11)."""
+    then no slower per task than a full 4-vCPU one (machine-type calibration)."""
     (so, go, _), (sn, gn, _) = (factors(instances, t, {"gamma": gamma}) for t in (old, new))
     return same(gn) if old == new else Move(go, gn, so / sn, machines[old]["vcpu"], machines[new]["vcpu"])
 
@@ -336,8 +336,8 @@ class Range(NamedTuple):
 
 
 def two_number(p: WorkloadProfile, workers: int) -> Range:
-    """Runtime of p's job with only the worker count changed, from p alone and with no fitted constant (research 15
-    §7.1, §7.3): T(N) = B + W / (s N), where s is the task slots per worker, W the task run time that shrinks with
+    """Runtime of p's job with only the worker count changed, from p alone and with no fitted constant:
+    T(N) = B + W / (s N), where s is the task slots per worker, W the task run time that shrinks with
     slots and B = T₀ − W / (s N₀) the run's measured fixed time. It is computed as T₀ + (W / s)(1/N − 1/N₀), which
     gives T₀ exactly at N₀. Each executor's first-wave warm-up F is read both ways: fixed latency for the point (W
     leaves F out) and work for the other end (W + F); the range is the two, zero wide at N₀, and for N < N₀ the point
@@ -424,7 +424,7 @@ def decide(runs: list[WorkloadProfile], allowed: list[int], sla: float | None, p
     empirical, fitted in-sample on one Dataproc grid. A count is rejected for the first of: the platform minimum, task
     memory, the vCPU quota (master included), a guarded runtime over the SLA (equal passes), a cost no lower than C₀, or
     more workers than now, which is outside the trial scope. The job's own scores (`own`) are reported, not used: they
-    aren't yet filtered by model version (research 15 §14, step 8).
+    aren't yet filtered by model version.
 
     Verdicts: 'inspect only' for a run the estimate can't use or an unpriced machine; 'estimate only' without an SLA;
     'no supported downsizing decision' when the current count's median runtime misses the SLA; else 'test' with the
@@ -554,7 +554,7 @@ def fit_instances(profiles: list[WorkloadProfile], reference: str) -> dict[str, 
 
 def held_out(profiles: list[WorkloadProfile], constants: dict, instances: dict | None = None,
              machines: dict | None = None) -> dict[str, tuple[list[float], list[bool]]]:
-    """Backtest errors and p95 coverage per workload class, for Gate 1 on a grid (docs/model.md §7). Each config's latest
+    """Backtest errors and p95 coverage per workload class for a validation check on a grid. Each config's latest
     run is held out: its predictions from other configs are judged by a p95 bound fitted on predictions between the
     job's other runs, so no run checks a bound it helped fit, as target or as source. Repeats of one config only measure
     noise, so they are left out. A class with nothing else to fit on uses the bundled bound."""
@@ -575,7 +575,7 @@ def held_out(profiles: list[WorkloadProfile], constants: dict, instances: dict |
 
 
 def gate1(errors: list[float], covered: list[bool]) -> str:
-    """Gate 1 (proposal §6) for one workload class: enough predictions, low enough error, high enough p95 coverage."""
+    """Validation check for one workload class: enough predictions, low enough error, high enough p95 coverage."""
     n, mape, coverage = len(errors), float(np.mean(errors)) if errors else 0.0, float(np.mean(covered)) if covered else 0.0
     verdict = "too few predictions" if n < GATE1["predictions"] else \
         "pass" if mape <= GATE1["mape"] and coverage >= GATE1["coverage"] else "fail"
@@ -583,7 +583,7 @@ def gate1(errors: list[float], covered: list[bool]) -> str:
 
 
 def naive_workers(input_bytes: float, min_workers: int) -> int:
-    """The volume-sizing baseline (research/01): fixed-size partitions and a fixed number of them per node."""
+    """The volume-sizing baseline: fixed-size partitions and a fixed number of them per node."""
     return max(min_workers, math.ceil(input_bytes / NAIVE["partition_bytes"] / NAIVE["partitions_per_node"]))
 
 
@@ -592,10 +592,10 @@ def evaluate(runs: list[WorkloadProfile], job: str, source: Config, sla: float, 
              billing: Billing = Billing(), margin: float | None = None,
              forecast: Callable[[Config], Range] | None = None, guard_cost: bool = False,
              intervals: bool = True) -> dict:
-    """Gate 2 for one job on a benchmark grid (proposal §6), worker count only. decide() chooses from the runs at
+    """Benchmark decision check for one job on a benchmark grid, worker count only. decide() chooses from the runs at
     `source` alone, among the grid's worker counts at the source's other settings; the estimator, billing, margin,
-    forecast and cost guard are passed to it unchanged. The stage estimator stays the default, as research 14 §7 froze
-    Gate 2, until the pilot's freeze manifest names another (research 17). The grid's runs then judge the choice against
+    forecast and cost guard are passed to it unchanged. The stage estimator stays the default for this benchmark
+    comparison. The grid's runs then judge the choice against
     the cheapest count at or below the source that met the SLA in every repeat, and against the source and naive
     volume-sizing counts. intervals=False skips the bootstrap."""
     by: dict[Config, list[WorkloadProfile]] = {}

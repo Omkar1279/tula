@@ -10,5 +10,6 @@ jobs:
       - uses: astral-sh/setup-uv@v6
       - run: uv sync --frozen --python 3.12
       - run: uv run --frozen pytest -q
-      - run: uv pip install -e examples/plugin-template
-      - run: uv run --frozen pytest -q examples/plugin-template
+      - run: sh examples/demo/run.sh
+      - run: uv pip install --python .venv/bin/python --no-deps -e examples/plugin-template
+      - run: .venv/bin/python -m pytest -q examples/plugin-template

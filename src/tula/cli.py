@@ -220,7 +220,7 @@ def predict(job: str, workers: int = typer.Option(None), machine: str = typer.Op
             partition_mb: int = typer.Option(None, help="Input split and AQE target size.")):
     """Deprecated: use tula recommend JOB --dry-run. A what-if, never stored, so it can't supersede or take the score
     of a trial prediction. With only the worker count changed, its numbers are decide()'s, the ones tula recommend
-    prints; a machine-type or partition what-if uses the stage estimator, experimental and outside the pilot."""
+    prints; a machine-type or partition what-if uses the stage estimator, experimental and outside the supported worker-count trial."""
     cfg, con, prices, billing = _setup(config, db)
     constants, (runs, _) = model.data("constants"), _runs(con, job)
     if not runs:
@@ -235,7 +235,7 @@ def predict(job: str, workers: int = typer.Option(None), machine: str = typer.Op
     typer.echo(f"model constants: {constants['source']}; prices: {prices['source']}; billing: {_basis(billing, prices)}")
     typer.echo(f"  current:   {c.workers} workers, {c.input_split_bytes >> 20}/{c.shuffle_partition_bytes >> 20} MB  "
                f"{t(statistics.median(p.runtime_s for p in runs))} measured  {money(current)} per run")
-    if replace(new, workers=c.workers) == c:  # only the worker count changes: the pilot's estimate, as recommend's row
+    if replace(new, workers=c.workers) == c:  # only the worker count changes: the worker-count estimate, as recommend's row
         d = model.decide(runs, [new.workers], None, prices, constants, billing=billing)
         r = next((r for r in d.rows if r["workers"] == new.workers), {"point": None, "reason": d.why})
         typer.echo(f"  what-if:   {plural(new.workers, 'worker')}  " + (f"not estimated: {r['reason']}" if r["point"] is None else
@@ -247,7 +247,7 @@ def predict(job: str, workers: int = typer.Option(None), machine: str = typer.Op
         p50, p95 = model.estimate(runs, new, constants, store.residuals(con, job), _instances(prices), prices["machines"])
         typer.echo(f"  what-if:   {new.workers} x {new.instance_type}, {new.input_split_bytes >> 20}/"
                    f"{new.shuffle_partition_bytes >> 20} MB  point {t(p50)}, upper {t(p95)} (stage estimator, experimental: "
-                   f"machine type and partition size are outside the pilot; empirical bound, p95 coverage unvalidated)  "
+                   f"machine type and partition size are outside the supported worker-count trial; empirical bound, p95 coverage unvalidated)  "
                    f"{money(model.cost(new, p50, prices, billing))} per run")
     typer.echo("not stored: a what-if is never a trial prediction. tula recommend JOB --dry-run shows every count; "
                "tula recommend records the trial")
@@ -265,7 +265,7 @@ def recommend(job: str,
                                             "in tula.toml]."),
               dry_run: bool = typer.Option(False, "--dry-run", help="The same report, with nothing recorded: the history "
                                            "is opened read-only, so a pending trial keeps its prediction.")):
-    """Test a smaller worker count, keep the current one, or say what is missing (docs/model.md §4). Only the worker
+    """Test a smaller worker count, keep the current one, or say what is missing (see docs/model.md). Only the worker
     count changes. A count to test is recorded as the trial prediction, its point estimate as p50 and its guarded
     runtime as the upper value, to be checked by the next run with it; --dry-run records nothing."""
     cfg, con, prices, billing = _setup(config, db, write=not dry_run)
@@ -293,7 +293,7 @@ def recommend(job: str,
             typer.echo(f"measured  {r.app_id}: {t(r.runtime_s)}, complete {r.completeness:.0%}, "
                        f"{money(model.cost(r.config, r.runtime_s, prices, billing) if rate else None)}" +
                        "".join(f"\n          - {x}" for x in r.problems))
-        typer.echo(f"next      {next((h for k, h in HINTS.items() if k in d.why), 'see docs/model.md §1 for the supported setup.')}")
+        typer.echo(f"next      {next((h for k, h in HINTS.items() if k in d.why), 'see docs/model.md for the supported setup.')}")
         return
     a, rows = d.analysis, {r["workers"]: r for r in d.rows}
     t0, c0, trial = a["runtime_s"], a["baseline_cost"], rows[d.workers] if d.verdict == "test" else None
@@ -378,7 +378,7 @@ def _risks(job: str, d: model.Decision, sla: float | None, trial: dict | None, c
                      (f"; the guarded runtime, {t(trial['guarded'])}, is past break-even already" if trial["loses_saving"]
                       else "") + ". The margin protects the SLA, not the saving.")
     if cls != "shuffle-heavy":
-        risks.append(f"{job} is {cls}: the pilot supports shuffle-heavy jobs only, so this result is unvalidated for its class.")
+        risks.append(f"{job} is {cls}: the available validation covers shuffle-heavy jobs only, so this result is unvalidated for its class.")
     if runs == 1:
         risks.append("One run is weak evidence: it can't show how much the runtime varies from run to run.")
     if trial:
@@ -403,7 +403,7 @@ def _verified(con, job: str, t) -> None:
 def _explain(d: model.Decision, b: model.Billing, prices: dict, sla: float | None, t) -> None:
     a = d.analysis
     overhead, minimum = model.billed_terms(b, prices)
-    typer.echo("\nhow these numbers are made (docs/model.md §2–§4)")
+    typer.echo("\nhow these numbers are made (docs/model.md)")
     if "fixed_s" in a:
         typer.echo(f"  runtime    T(N) = B + A/N: B = {t(a['fixed_s'])} doesn't shrink with workers (driver, stage start-up, "
                    f"tails); A = {a['work_s']:.1f} worker-s of work does. Warm-up read as either gives the range.")
@@ -435,7 +435,7 @@ def _explain(d: model.Decision, b: model.Billing, prices: dict, sla: float | Non
 @app.command()
 def accuracy(job: str = typer.Argument(None, help="Only this job's predictions [default: every job]."),
              db: Path = DB, config: Path = CONFIG,
-             research: bool = typer.Option(False, "--research", help="Add the replay backtest and the Gate 1 tables: "
+             research: bool = typer.Option(False, "--research", help="Add the replay backtest and the validation check tables: "
                                            "benchmark evidence on the stage estimator, not checked predictions.")):
     """Checked predictions, read-only: each stored prediction and what checked it, then forecast accuracy, guarded
     runtime coverage, SLA compliance and realized savings, each over its own trials."""
@@ -477,15 +477,15 @@ def accuracy(job: str = typer.Argument(None, help="Only this job's predictions [
                    (f"; {len(held) - len(paid)} not compared: predicted on other or unrecorded prices or billing"
                     if len(held) > len(paid) else ""))
     if not research:
-        return typer.echo("\ntula accuracy --research adds the replay backtest and the Gate 1 tables")
+        return typer.echo("\ntula accuracy --research adds the replay backtest and the validation check tables")
     factors, machines = _instances(prices), prices["machines"]
     runs, constants = store.runs(con), model.data("constants")
     shape = {p.job: p.shape()["class"] for p in runs}
     scored = [r for r in rows if r[8] and r[10] == "[]"]
     if scored:
-        typer.echo("\nGate 1 on the scored predictions with conditions held, trials and what-ifs pooled (cost = list price x actual runtime, not billed cost; coverage of "
+        typer.echo("\nvalidation check on the scored predictions with conditions held, trials and what-ifs pooled (cost = list price x actual runtime, not billed cost; coverage of "
                    "the stored upper value: a guarded runtime or an empirical bound, neither a calibrated p95)")
-        typer.echo(f"  {'class':14} {'n':>5} {'MAPE':>6} {'coverage':>9}   Gate 1")
+        typer.echo(f"  {'class':14} {'n':>5} {'MAPE':>6} {'coverage':>9}   validation check")
         for cls in sorted({shape[r[1]] for r in scored}):
             of = [r for r in scored if shape[r[1]] == cls]
             typer.echo(f"  {cls:14} " + model.gate1([abs(r[5] - r[8]) / r[8] for r in of], [r[8] <= r[6] for r in of]))
@@ -501,7 +501,7 @@ def accuracy(job: str = typer.Argument(None, help="Only this job's predictions [
     if job:  # the held-out check pools every job of a class
         return
     held = sorted(model.held_out(runs, constants, factors, machines).items())
-    typer.echo(f"\n  {'class':14} {'n':>5} {'MAPE':>6} {'coverage':>9}   Gate 1, held out: each config's latest run, "
+    typer.echo(f"\n  {'class':14} {'n':>5} {'MAPE':>6} {'coverage':>9}   validation check, held out: each config's latest run, "
                "against a nominal p95 split-conformal bound fitted on the others (same grid, not validated on new clusters)")
     for cls, (e, covered) in held:
         typer.echo(f"  {cls:14} " + model.gate1(e, covered))

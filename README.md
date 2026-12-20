@@ -1,34 +1,61 @@
 # Tula
 
-**Can a recurring Spark batch job run with fewer workers and still meet its runtime limit?**
+Can your Spark job run with fewer workers?
 
-Tula reads a Spark event log, estimates runtime and list-price cost at smaller worker counts, and suggests one trial under your runtime limit. Ingest the trial log to check the forecast.
+Tula analyzes a Spark event log to estimate how many workers you need, how much you could save, and whether the proposed configuration can meet your runtime limit. Run the suggested configuration and ingest the next event log to check the prediction.
 
-**Experimental alpha (0.1.0a1).** Tula never changes a cluster. Its runtime guard comes from one benchmark grid and is not a guarantee.
+[![CI](https://github.com/Omkar1279/tula/actions/workflows/ci.yml/badge.svg)](https://github.com/Omkar1279/tula/actions/workflows/ci.yml) ![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-blue) [![Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue)](LICENSE) ![Version 0.1.0a1](https://img.shields.io/badge/Version-0.1.0a1-orange)
 
-## Try it offline
+**Experimental Alpha · 0.1.0a1.** Tula advises a trial; it never changes your cluster. Its estimates and guard are not reliability guarantees.
 
-Python 3.12+ and [uv](https://docs.astral.sh/uv/) are required. From this folder:
+## What Tula does
+
+Tula ingests a complete Spark event log, estimates runtime and list-price cost across smaller worker counts, and recommends one trial that passes its resource, runtime, and cost checks. After you run that configuration, `tula accuracy` compares the observed run with the saved prediction.
+
+## Why Tula exists
+
+A smaller cluster can cost less per second yet take longer to finish. A runtime limit and the cost break-even point therefore both matter. Tula makes these tradeoffs inspectable before a trial and records what happened afterward. Evidence for decisions on new jobs remains insufficient; see [limitations](docs/limitations.md).
+
+## A real terminal example
+
+This is a **historical replay using real sanitized Spark event logs**, with a six-worker baseline and a four-worker trial. Selected lines from `sh examples/demo/run.sh`:
+
+```text
+grid_shuffle · 1 complete run · 6 × n2-standard-4
+runtime             45.2 s                          52.5 s to 56.0 s
+SLA 85.0 s          39.8 s headroom                 checked at 71.9 s
+scored 9f4e3802: 4 workers, predicted 52.5–56.0 s, actual 54.1 s
+```
+
+The replayed trial met the 85-second SLA. Its application-window list cost was about **14% lower** than the baseline on these two observed runs. That is one historical comparison, not a promised saving, production validation, or a billing result.
+
+## Installation
+
+Use Python 3.12 or newer and [uv](https://docs.astral.sh/uv/):
 
 ```sh
+git clone https://github.com/Omkar1279/tula.git
+cd tula
 uv sync --frozen
+```
+
+## Quickstart
+
+From the repository root:
+
+```sh
 sh examples/demo/run.sh
 ```
 
-The demo replays two sanitized historical runs using a temporary database. It shifts timestamps, preserving durations. No Spark, cloud account or credentials are needed. See the [demo guide](examples/demo/README.md).
+The script creates a temporary SQLite history, runs the public CLI, checks the prediction against the trial log, and removes its temporary files.
 
-Selected lines from a real demo run (the full report includes costs and trial instructions):
+## Offline demonstration
 
-```text
-$ uv run --frozen tula recommend grid_shuffle --db demo.db
-test 4 workers: the cheapest smaller count whose guarded runtime meets the limit; ...
-$ uv run --frozen tula ingest work/trial --db demo.db
-scored <id>: 4 workers, predicted 52.5–56.0 s, actual 54.1 s ...
-```
+The [demo guide](examples/demo/README.md) explains each step. After dependencies are installed, the demonstration needs no Spark installation, cloud account, credentials, or network access. The recorded logs come from a synthetic Dataproc workload and have been sanitized; replay shifts absolute timestamps while preserving durations.
 
-## Use your own event logs
+## Using your own Spark event logs
 
-Save this `tula.toml` in the working directory (see all [configuration options](docs/configuration.md)):
+Put a `tula.toml` in your working directory:
 
 ```toml
 db = "tula.db"
@@ -37,7 +64,7 @@ instance_type = "n2-standard-4"
 billing = "window"
 ```
 
-Then run:
+Then, from the repository root:
 
 ```sh
 uv run --frozen tula ingest /path/to/spark-event-logs --instance-type n2-standard-4
@@ -45,14 +72,36 @@ uv run --frozen tula recommend YOUR_SPARK_APP_NAME --sla 2h
 uv run --frozen tula accuracy YOUR_SPARK_APP_NAME
 ```
 
-`recommend` saves a prediction. Run the suggested count yourself with the same job, input and Spark settings; ingest its log and run `accuracy` again. `recommend --dry-run` and the deprecated, experimental `predict` what-if leave the database unchanged. The demo's roughly 14% list-price saving is from **one replayed run**, not an invoice or prospective result.
+Run the suggested count yourself with comparable code, input, hardware, and Spark settings. Ingest that trial's event log and run `accuracy` again. Review event logs for sensitive content before sharing them. See [configuration](docs/configuration.md) for price, billing, and job settings.
 
-## How the calculation works
+## Understanding recommendations
 
-Tula splits task time into parallel work `A` and fixed time `B`; at `N` workers its point estimate is `T(N) = B + A/N`. Another treatment of warm-up gives a range. An empirical margin on the range end checks the runtime limit. Worker and master rates times billed seconds give list-price cost. Tula selects the cheapest smaller count passing resource, runtime and cost checks. See [the mathematics](docs/model.md).
+`recommend` reports the measured baseline, estimated runtime range, guarded runtime for the SLA check, list-price cost, and cost break-even runtime. The guard applies to the **SLA**, while cost is compared at the range end; a trial can meet the SLA and still cost more. `--dry-run` shows a recommendation without storing a prediction.
 
-Choose `window` for application time on an existing cluster or `lifecycle` for a dedicated cluster including stated overhead; `window+min` is the default. Bundled prices omit discounts, disks and other charges.
+## How the mathematics works
 
-Recommendations require fixed executors, a complete log and a known machine type. Dynamic allocation is unsupported. Skew, layout or input changes, and cluster differences can invalidate forecasts; output equivalence is unchecked. Older SQLite schemas are refused unchanged; reingest into a new `--db`. Evidence is **insufficient** for reliable decisions on new jobs. See [limitations](docs/limitations.md).
+For fixed task slots per worker, Tula models runtime at `N` workers as:
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) to contribute and [SECURITY.md](SECURITY.md) to report a vulnerability. License: [Apache-2.0](LICENSE).
+$$T(N) = B + \frac{A}{N}$$
+
+`A` is task work that can scale with worker count; `B` is the fixed-time residual. Two treatments of first-wave warm-up form the displayed range. A benchmark-derived margin expands its upper end for the SLA check. Cost uses node rates and billed seconds under the selected billing basis. Tula enumerates allowed integer worker counts and applies the checks; the [model guide](docs/model.md) gives the equations and assumptions.
+
+## Configuration
+
+Choose `window` for application time on an existing cluster, `lifecycle` for a dedicated cluster with stated overhead, or the interim default `window+min`. Bundled on-demand prices omit discounts, disks, storage, idle time, and retries. See [configuration](docs/configuration.md) and `uv run --frozen tula --help`.
+
+## Supported workloads
+
+Tula targets recurring Spark batch jobs with complete event logs, fixed executors, a known machine type, and comparable runs. It reads plain JSON-line logs, zstd-compressed logs, and Spark rolling-log directories. It changes only the proposed worker count.
+
+## Limitations
+
+Dynamic allocation is unsupported. Skew, changed inputs or partitions, memory or disk pressure, and differences between clusters can invalidate forecasts. Output equivalence is unchecked. The warm-up range is not a confidence interval, the guard is not a calibrated p95, and list-price cost is not an invoice. The [evidence and limitations](docs/limitations.md) explain the benchmark and why independent validation is still needed.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for development setup, tests, and sanitized feedback. Report security issues privately as described in [SECURITY.md](SECURITY.md).
+
+## License
+
+Tula is licensed under [Apache-2.0](LICENSE).

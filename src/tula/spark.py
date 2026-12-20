@@ -294,7 +294,7 @@ def _stage(si: StageInfo, buffer: array, cores: list[int]) -> Stage:
 
 def _first_wave(run: np.ndarray, size: np.ndarray, launch: np.ndarray, executor: np.ndarray, cores: list[int]) -> float:
     """Extra run time of each executor's first wave (the first task on each of its cores) over the median of the
-    stage's later tasks. Every executor pays it once per stage, mostly JIT compilation (research/12). A task
+    stage's later tasks. Every executor pays it once per stage, mostly JIT compilation. A task
     over 5x the median size is a hot partition, Spark's skew rule: its time is its data's, not warm-up."""
     first = np.zeros(len(run), bool)
     for e in np.unique(executor):

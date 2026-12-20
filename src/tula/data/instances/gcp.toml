@@ -1,5 +1,5 @@
 # Per-core speed (relative to the reference machine, all cores busy) and gamma per machine type.
-# Written by benchmarks/fit.py on 2026-12-18 from 24 runs; review the diff before committing.
+# Fitted on 2026-12-18 from 24 benchmark runs.
 source = "benchmarks/hardware_job on Dataproc, 2026-12-18"
 reference = "n2-standard-4"
 

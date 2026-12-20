@@ -3,7 +3,7 @@
 db = "demo.db"                   # the demo's own history: delete it to start over
 prices = "gcp-us-central1"       # the bundled list prices: Cloud Billing Catalog, us-central1, on demand
 instance_type = "n2-standard-4"  # the recorded runs' machine type; event logs don't record it
-workers = [2, 4, 6]              # the worker counts the pilot allows (docs/model.md §1)
+workers = [2, 4, 6]              # the worker counts in this demonstration
 billing = "window"               # cost = every node's list price × the application's runtime; no cluster overhead, no minimum
                                  # (these runs last under the 60 s minimum, which would make every saving the node ratio)
 

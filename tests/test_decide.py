@@ -1,6 +1,6 @@
-"""The worker-count decision from the first log (docs/model.md §4; research 15 §3, §7.5, §7.8 and §9.2; todo §2a step 4).
+"""The worker-count decision from the first log (docs/model.md §4; the worker-count analysis §3, §7.5, §7.8 and §9.2; the worker-count decision contract).
 The closed forms are checked in exact arithmetic, apart from model.cost. model.decide is checked against brute-force
-enumeration on the 81 grid runs, research 15's worked example, its edge cases and inputs it can't use."""
+enumeration on the 81 grid runs, the worked example, its edge cases and inputs it can't use."""
 import math, random
 from fractions import Fraction as Q
 from pathlib import Path
@@ -34,7 +34,7 @@ def brute(T, rate, sla, allowed, n0, overhead=0, minimum=0):
 
 
 def bracket(n_star_squared, feasible, cost):
-    """H5: the cheaper of the nearest feasible counts on each side of N* (research 15 §7.5), N* given by its square."""
+    """H5: the cheaper of the nearest feasible counts on each side of N* (the worker-count analysis §7.5), N* given by its square."""
     below = [n for n in feasible if n * n <= n_star_squared]
     above = [n for n in feasible if n * n >= n_star_squared]
     return min([x for x in (max(below, default=None), min(above, default=None)) if x is not None], key=cost)
@@ -89,7 +89,7 @@ def test_the_sla_is_met_from_n_sla_up():
 
 
 def test_the_bracket_rule_matches_enumeration_on_restricted_counts():
-    """H5 (research 15 §7.5, C2): with C convex, the cheapest of the counts that meet the SLA is the cheaper of the two
+    """H5 (the worker-count analysis §7.5, C2): with C convex, the cheapest of the counts that meet the SLA is the cheaper of the two
     nearest each side of N*, on contiguous, {2, 4, 6}, even and gapped sets, window and lifecycle billing."""
     rng = random.Random(7)
     for _ in range(1500):
@@ -111,7 +111,7 @@ def test_decide_matches_brute_force_on_every_grid_run(billing, price_file):
     """Each of the 81 runs alone, every count from 1 to 3 N₀, SLAs from none to 4 T₀: 486 decisions per basis, the
     platform minimum of 2 workers on the price file's bases. T(N) is computed here, exactly, from the run's task times;
     no float near-tie occurs. The optimum is the cheapest count at the point estimate with no margin; the trial the
-    cheapest smaller count at the range end with the grid margin; N_SLA and N_econ as in research 15 §7.5."""
+    cheapest smaller count at the range end with the grid margin; N_SLA and N_econ as in the worker-count analysis §7.5."""
     ovh, minimum = model.billed_terms(billing, price_file)
     for p in runs:
         s, n0, W, F, _, _ = numbers(p)
@@ -155,7 +155,7 @@ def test_the_optimum_is_the_bracket_of_n_econ_without_a_limit():
                 assert d.analysis["optimum"] == bracket(d.analysis["n_econ"] ** 2, sorted(rows), cost), (p.app_id, name)
 
 
-# 3. Research 15's worked example (§7.6, §10; first-log-sla85-*.txt)
+# 3. The worker-count analysis's worked example (§7.6, §10; first-log-sla85-*.txt)
 
 @pytest.mark.parametrize("billing, c0, n_econ, rows", [
     (WINDOW, 0.02058, 1.70, {2: (74.5, 88.6, 0.01455, 0.01729, 105.5), 3: (59.9, 66.9, 0.01558, 0.01741, 79.1),
@@ -164,7 +164,7 @@ def test_the_optimum_is_the_bracket_of_n_econ_without_a_limit():
     (LIFECYCLE, 0.14584, 0.54, {2: (74.5, 88.6, 0.06823, 0.07097, 472.1), 3: (59.9, 66.9, 0.08715, 0.08898, 285.3),
                                  4: (52.5, 56.0, 0.10656, 0.10770, 173.3), 5: (48.1, 49.5, 0.12615, 0.12670, 98.6),
                                  8: (41.5, 41.5, 0.18535, 0.18535, None), 12: (37.9, 37.9, 0.26463, 0.26463, None)})])
-def test_research15_worked_example_from_one_log(billing, c0, n_econ, rows):
+def test_worked_example_from_one_log(billing, c0, n_econ, rows):
     """One run, no scores, SLA 85 s: the optimum is 2 workers at the point estimate; the trial at the grid margin is 4,
     whose guarded runtime, 71.9 s, meets the SLA but not break-even; the range end with no margin picks 3."""
     allowed = [2, 3, 4, 5, 6, 8, 12]
@@ -194,7 +194,7 @@ def test_scores_change_no_estimate():
     assert "level C" not in plain.evidence and "own 25 scores would give level C" in scored.evidence
 
 
-# 4. Edge cases (research 15 §7.8) and inputs decide() can't use
+# 4. Edge cases (the worker-count analysis §7.8) and inputs decide() can't use
 
 def test_every_rejected_count_says_why():
     rows = model.decide([example], [1, 2, 4, 8], 85.0, prices, constants, max_vcpus=28, billing=WINDOW).rows
@@ -244,9 +244,9 @@ def test_where_the_billing_minimum_binds_the_closed_form_does_not_decide():
 
 
 def test_inputs_decide_cannot_use_are_inspect_only():
-    research10 = msgspec.json.decode((Path(__file__).parents[1] / "benchmarks/results/research10-n2.json").read_bytes(),
+    dynamic_grid = msgspec.json.decode((Path(__file__).parents[1] / "benchmarks/results/dataproc-dynamic-n2.json").read_bytes(),
                                      type=list[WorkloadProfile])
-    dynamic = next(p for p in research10 if p.extensions["spark"]["dynamic_allocation"])
+    dynamic = next(p for p in dynamic_grid if p.extensions["spark"]["dynamic_allocation"])
     s, n0, W, F, _, _ = numbers(example)
     cases = {"no complete run": [], "more than one config": [example, replace(example, config=replace(example.config, workers=4))],
              "dynamic allocation": [dynamic], "complete": [replace(example, completeness=0.5)],
@@ -326,7 +326,7 @@ def test_billing_minimum_counterexample():
 
 
 def test_the_saving_sign_test_fails_where_a_floor_binds():
-    """N N₀ B > A r decides the sign of a downsizing saving only where no floor or minimum binds (research 17 §1): with
+    """N N₀ B > A r decides the sign of a downsizing saving only where no floor or minimum binds (the replay analysis §1): with
     a floor F binding at both counts, ΔC = (N − N₀) F, a saving whatever the test says."""
     B, A, r, n0, n, F = Q(1), Q(100), Q(1), 4, 2, Q(60)
     C = lambda k: (k + r) * max(B + A / k, F)

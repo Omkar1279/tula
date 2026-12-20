@@ -86,7 +86,7 @@ grid_shuffle
   SLA compliance      none yet: no checked trial with an SLA
   realized saving     none yet: no scored trial with conditions held, on the prices and basis it was predicted on
 
-tula accuracy --research adds the replay backtest and the Gate 1 tables
+tula accuracy --research adds the replay backtest and the validation check tables
 $ uv run python replay_trial.py
 wrote work/trial/application_1797602894442_0027: the recorded run application_1797602894442_0027, every time moved <days>, from 2026-12-18T14:50:27+00:00 to <now>; durations and event order unchanged
 $ uv run tula ingest work/trial --db demo.db
@@ -106,7 +106,7 @@ grid_shuffle
   SLA compliance      1 of 1 checked trials met their SLA; 0 late, 0 failed
   realized saving     $0.0030, 14% of the baseline cost, over 1 trial run with conditions held: list price × measured runtime on the window basis, one run each, not the bill
 
-tula accuracy --research adds the replay backtest and the Gate 1 tables
+tula accuracy --research adds the replay backtest and the validation check tables
 $ uv run tula recommend grid_shuffle --dry-run --db demo.db
 keep: no smaller count passes every check
 

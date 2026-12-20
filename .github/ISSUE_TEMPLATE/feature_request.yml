@@ -1,0 +1,19 @@
+name: Feature request
+description: Propose a focused improvement
+title: "Feature: "
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: "Never submit credentials, customer data, or unsanitized Spark event logs."
+  - type: textarea
+    id: need
+    attributes:
+      label: What problem should Tula solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Suggested behavior and example
+      description: Use synthetic or sanitized data.

@@ -1,4 +1,4 @@
-"""The report and settings (docs/todo.md §2a, step 6): `tula recommend` prints decide()'s decision and nothing it didn't
+"""The report and settings (the CLI report contract): `tula recommend` prints decide()'s decision and nothing it didn't
 compute, on each billing basis, with the chain floor beside the forecast; `tula ingest` says what a trial verified.
 Golden outputs: set TULA_REGEN=1 after a deliberate change and review the diff in tests/fixtures/expected/."""
 import json, os, re
@@ -16,7 +16,7 @@ from tula.schema import WorkloadProfile
 ROOT = Path(__file__).parents[1]
 EXPECTED, LOGS = ROOT / "tests/fixtures/expected", ROOT / "tests/fixtures/eventlogs"
 GRID = msgspec.json.decode((ROOT / "benchmarks/results/dataproc-grid-n2.json").read_bytes(), type=list[WorkloadProfile])
-SOURCE = next(p for p in GRID if p.app_id == "application_1797605853235_0003")  # research 15 §10's shuffle run
+SOURCE = next(p for p in GRID if p.app_id == "application_1797605853235_0003")  # the worker-count analysis §10's shuffle run
 TRIAL = next(p for p in GRID if p.app_id == "application_1797602894442_0027")  # a 4-worker run of the same job
 ALLOWED, prices, constants = [2, 3, 4, 5, 6, 8, 12], model.data("prices/gcp-us-central1"), model.data("constants")
 BASES = {"window": model.Billing("window"), "lifecycle": model.Billing("lifecycle", overhead_s=275.0),
@@ -45,7 +45,7 @@ def agrees(out: str, d: model.Decision) -> None:
 
 
 def history(tmp_path, basis="window", runs=(SOURCE,), extra=""):
-    """A history holding `runs` and a tula.toml on `basis` that allows research 15's counts."""
+    """A history holding `runs` and a tula.toml on `basis` that allows the worker-count analysis's counts."""
     tmp_path.mkdir(parents=True, exist_ok=True)
     db = store.connect(tmp_path / "t.db")
     for p in runs:
@@ -81,7 +81,7 @@ def test_golden_cli_output_on_the_bundled_logs(tmp_path):
 
 
 def test_golden_cli_output_on_research_15s_worked_example(tmp_path):
-    """Research 15 §10's report, through the CLI, on the window and lifecycle bases, with an SLA no count meets and
+    """The worker-count analysis §10's report, through the CLI, on the window and lifecycle bases, with an SLA no count meets and
     without one."""
     text = ""
     for basis, args in [("window", ["--sla", "85s"]), ("lifecycle", ["--sla", "85s"]), ("window", ["--sla", "40"]),
@@ -94,7 +94,7 @@ def test_golden_cli_output_on_research_15s_worked_example(tmp_path):
 
 
 @pytest.mark.parametrize("basis, c0, guarded_loses", [("window", "$0.0206", True), ("lifecycle", "$0.1458", False)])
-def test_research15_worked_example_through_the_cli(tmp_path, basis, c0, guarded_loses):
+def test_worked_example_worked_example_through_the_cli(tmp_path, basis, c0, guarded_loses):
     """§10's numbers: now 45.2 s; trial 4 workers, 52.5 s to 56.0 s, SLA checked at 71.9 s; break-even 63.3 s on the
     window basis and 173.3 s with 275 s of lifecycle overhead; the level A optimum 2 workers; the floor 29.0 s. On the
     window basis meeting the SLA doesn't guarantee the saving, and the report says so."""
@@ -224,7 +224,7 @@ def test_unsupported_inputs_say_what_to_do(tmp_path):
 
 
 def test_ingest_says_what_a_trial_verified(tmp_path, monkeypatch):
-    """research 15 §10, after the trial: the grid's 4-worker run, moved after the prediction, is scored once; ingest
+    """the worker-count analysis §10, after the trial: the grid's 4-worker run, moved after the prediction, is scored once; ingest
     prints predicted against actual, the SLA, and the cost against now on the prediction's basis; recommend then
     counts it as verified. An incomplete trial closes the prediction as failed."""
     db, config = history(tmp_path, extra='\n[jobs.grid_shuffle]\nsla_s = 85\n')
@@ -249,7 +249,7 @@ def test_ingest_says_what_a_trial_verified(tmp_path, monkeypatch):
 
 
 def test_recommending_again_during_a_trial_changes_neither_its_decision_nor_its_score(tmp_path, monkeypatch):
-    """research 14 §4's gap through the CLI. Research 15 §10's 4-worker trial starts; before its log is ingested,
+    """the replay analysis §4's gap through the CLI. The worker-count analysis §10's 4-worker trial starts; before its log is ingested,
     recommend runs again (the same report) and with a looser SLA (another count, pending beside it). The trial is
     scored against the prediction made before it started, with that prediction's SLA, and takes it from a later run
     ingested first; the other count's run scores its own; a repeat and a run from before the predictions say why they
@@ -399,7 +399,7 @@ def test_commands_on_an_empty_or_missing_history(tmp_path):
 
 
 def test_accuracy_keeps_forecast_coverage_sla_and_saving_apart(tmp_path, monkeypatch):
-    """Research 15 §10's trial, scored: the four measures each over their own trials, and none called a p95. A what-if
+    """The worker-count analysis §10's trial, scored: the four measures each over their own trials, and none called a p95. A what-if
     that tula predict stored before 0.1 is listed with its point and empirical bound and left out of all four. Priced on
     another basis, the trial claims no saving."""
     db, config = history(tmp_path, extra='\n[jobs.grid_shuffle]\nsla_s = 85\n')
@@ -423,7 +423,7 @@ def test_accuracy_keeps_forecast_coverage_sla_and_saving_apart(tmp_path, monkeyp
                  "  realized saving     $0.0030, 14% of the baseline cost, over 1 trial run with conditions held: list "
                  "price × measured runtime on the window basis, one run each, not the bill"):
         assert line in out.splitlines(), line
-    assert "\nreplay backtest\n" not in out and "Gate 1" not in out.replace("the Gate 1 tables", "")
+    assert "\nreplay backtest\n" not in out and "validation check" not in out.replace("the validation check tables", "")
     assert "replay backtest" in run(app, ["accuracy", "--research", "--config", str(config)]).output
     config.write_text(config.read_text().replace('billing = "window"', 'billing = "lifecycle"\ncluster_overhead_s = 275'))
     out = run(app, ["accuracy", "--config", str(config)]).output

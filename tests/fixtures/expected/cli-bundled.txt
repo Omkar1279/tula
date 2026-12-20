@@ -55,7 +55,7 @@ floor     0.6 s: driver time + the longest chain of dependent stages, each at it
 optimum   1 worker at the point estimate with no margin (level A, analysis): the current count
 
 risks
-  - fixture_narrow is narrow: the pilot supports shuffle-heavy jobs only, so this result is unvalidated for its class.
+  - fixture_narrow is narrow: the available validation covers shuffle-heavy jobs only, so this result is unvalidated for its class.
 evidence
   level B: the range end, with the grid margin +25.6% for narrow jobs on the SLA check (empirical, fitted in-sample on one Dataproc grid)
   cost at the range end
@@ -91,7 +91,7 @@ evidence
   billing window+min
 verified  none yet: no trial of fixture_skewed has been scored, so every number above is measured or estimated
 
-how these numbers are made (docs/model.md §2–§4)
+how these numbers are made (docs/model.md)
   runtime    T(N) = B + A/N: B = 0.6 s doesn't shrink with workers (driver, stage start-up, tails); A = 0.3 worker-s of work does. Warm-up read as either gives the range.
   guarded    range end × (1 +28.3%), checked against the SLA; cost is compared at the range end
   cost       rate(N) × max(runtime + 0 s, 60 s), every node; now $0.0078 from the measured 0.9 s

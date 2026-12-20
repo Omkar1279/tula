@@ -1,4 +1,4 @@
-"""The two-number runtime estimator, model.two_number (docs/model.md §2; research 15 §7.1 and §7.3): the source
+"""The two-number runtime estimator, model.two_number (docs/model.md §2; the worker-count analysis §7.1 and §7.3): the source
 runtime, the worked example, the warm-up range, dimensions, boundaries, monotonicity, refusals, and its errors on the
 n2 grid against the existing estimator and inverse scaling. No fitted constant and no target run enter a forecast."""
 import inspect
@@ -14,7 +14,7 @@ from tula.schema import WorkloadProfile
 from test_decision import grid
 
 runs = [p for p in grid() if p.job.startswith("grid_") and p.completeness >= model.MIN_COMPLETENESS]  # the warm-up job is not one
-example = next(p for p in runs if p.app_id == "application_1797605853235_0003")  # shuffle, 6 workers, research 15 §7.1
+example = next(p for p in runs if p.app_id == "application_1797605853235_0003")  # shuffle, 6 workers, the worker-count analysis §7.1
 COUNTS = range(1, 65)
 
 
@@ -49,7 +49,7 @@ def test_it_is_b_plus_w_over_slots():
             assert (r.high if n < n0 else r.low) == pytest.approx(warm, rel=1e-12)
 
 
-def test_research15_worked_example():
+def test_worked_example():
     """§7.1 and §7.3: W 352 task-s, F 168, B 30.5 s of which 14.6 s is driver time; 74.5 s at 2 workers and 52.5 s at
     4; the range at 2 workers 74.5 to 88.6 s, F (1/8 − 1/24) = 14.0 s wide."""
     s, n0, W, F, B, _ = numbers(example)
@@ -107,9 +107,9 @@ def test_refusals_and_negative_fixed_time():
         model.two_number(replace(example, completeness=0.5), 2)
     with pytest.raises(ValueError, match="no task slots"):
         model.two_number(replace(example, config=replace(example.config, executors_per_node=0)), 2)
-    research10 = msgspec.json.decode((Path(__file__).parents[1] / "benchmarks/results/research10-n2.json").read_bytes(),
+    dynamic_grid = msgspec.json.decode((Path(__file__).parents[1] / "benchmarks/results/dataproc-dynamic-n2.json").read_bytes(),
                                      type=list[WorkloadProfile])
-    dynamic = [p for p in research10 if p.extensions["spark"]["dynamic_allocation"]]
+    dynamic = [p for p in dynamic_grid if p.extensions["spark"]["dynamic_allocation"]]
     assert len(dynamic) == 3
     for p in dynamic:
         with pytest.raises(ValueError, match="dynamic allocation"):
