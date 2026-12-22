@@ -2,6 +2,7 @@
 runtime, the worked example, the warm-up range, dimensions, boundaries, monotonicity, refusals, and its errors on the
 n2 grid against the existing estimator and inverse scaling. No fitted constant and no target run enter a forecast."""
 import inspect
+from itertools import pairwise
 from pathlib import Path
 
 import msgspec
@@ -82,10 +83,10 @@ def test_dimensions():
 
 def test_monotonic_and_bounded_under_fixed_assumptions():
     for p in runs:
-        s, n0, W, F, B, Bp = numbers(p)
+        *_, B, Bp = numbers(p)
         ranges = [model.two_number(p, n) for n in COUNTS]
         for end in range(3):  # point, low, high never rise with more workers
-            assert all(a[end] >= b[end] for a, b in zip(ranges, ranges[1:]))
+            assert all(a[end] >= b[end] for a, b in pairwise(ranges))
         assert all(r.point >= B and r.low >= Bp for r in ranges)
         far = model.two_number(p, 10**9)
         assert far.point == pytest.approx(B, abs=1e-6) and far.low == pytest.approx(Bp, abs=1e-6)  # T -> B, B'
@@ -114,7 +115,7 @@ def test_refusals_and_negative_fixed_time():
     for p in dynamic:
         with pytest.raises(ValueError, match="dynamic allocation"):
             model.two_number(p, 2)
-    s, n0, W, F, B, Bp = numbers(example)
+    s, n0, W, F = numbers(example)[:4]
     every = sum(x.task_time_s[3] for x in example.stages if x.tasks_done)
     squeezed = replace(example, runtime_s=(W + F / 2) / (s * n0))  # B > 0 but B' < 0: the slots can't hold the task time
     assert numbers(squeezed)[4] > 0 > numbers(squeezed)[5]

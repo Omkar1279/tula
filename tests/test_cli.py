@@ -1,11 +1,13 @@
 """The report and settings (the CLI report contract): `tula recommend` prints decide()'s decision and nothing it didn't
 compute, on each billing basis, with the chain floor beside the forecast; `tula ingest` says what a trial verified.
 Golden outputs: set TULA_REGEN=1 after a deliberate change and review the diff in tests/fixtures/expected/."""
-import json, os, re
+import hashlib, json, os, re, sqlite3
 from pathlib import Path
 
 import msgspec
+import numpy as np
 import pytest
+import typer
 from msgspec.structs import replace
 from typer.testing import CliRunner
 
@@ -57,6 +59,17 @@ def history(tmp_path, basis="window", runs=(SOURCE,), extra=""):
 
 
 masked = lambda out: re.sub(r"prediction [0-9a-f]{8}", "prediction <id>", out)
+
+
+@pytest.fixture
+def ingest(monkeypatch):
+    """`tula ingest` of one event log that the collector reads as the given profile; returns the output."""
+    monkeypatch.setattr(spark.SparkCollector, "find", staticmethod(lambda paths: ([[Path("log")]], [])))
+
+    def ingest(config, profile):
+        monkeypatch.setattr(spark.SparkCollector, "collect", staticmethod(lambda files, t=None: profile))
+        return run(app, ["ingest", "log", "--config", str(config)]).output
+    return ingest
 
 
 def golden(name: str, text: str) -> None:
@@ -143,7 +156,6 @@ def test_the_library_floor_reproduces_floor_txt():
     saved = (ROOT / "benchmarks/results/analytic/floor.txt").read_text()
     runs = [p for p in GRID if p.job.startswith("grid_") and p.completeness >= model.MIN_COMPLETENESS]
     assert f"chain (driver + longest parent-linked chain)         own {sum(model.floor(p) > p.runtime_s for p in runs)}/81" in saved
-    import numpy as np
     for job in ("grid_narrow", "grid_shuffle", "grid_skewed"):
         median = np.median([model.floor(p) / p.runtime_s for p in runs if p.job == job])
         assert re.search(rf"{job} .*chain {median:.2f} x T0", saved)
@@ -159,7 +171,7 @@ def test_sla_units(text, seconds):
 
 @pytest.mark.parametrize("text", ["85x", "-5", "0", "0s", "", "2 hours", "1h30m"])
 def test_sla_units_refused(text, tmp_path):
-    with pytest.raises(Exception):
+    with pytest.raises(typer.BadParameter):
         cli.seconds(text)
     _, config = history(tmp_path)
     assert run(app, ["recommend", "grid_shuffle", "--sla", text, "--config", str(config)]).exit_code == 2
@@ -175,7 +187,7 @@ def test_margins_and_units_reach_the_decision(tmp_path):
     assert out.startswith("test 3 workers") and "a stated margin +10.0%" in out
     for bad in ("-5%", "28", "1"):  # a bare 28 is 2800%, not 28%
         assert run(app, ["recommend", "grid_shuffle", "--sla", "85", "--margin", bad, "--config", str(config)]).exit_code == 2
-    with pytest.raises(Exception, match="would be a margin of 2800%: write 28% or 0.28"):
+    with pytest.raises(typer.BadParameter, match="would be a margin of 2800%: write 28% or 0.28"):
         cli.share("28")
 
 
@@ -223,23 +235,19 @@ def test_unsupported_inputs_say_what_to_do(tmp_path):
     assert "- no application-end event" in run(app, ["recommend", "partial", "--config", str(config)]).output
 
 
-def test_ingest_says_what_a_trial_verified(tmp_path, monkeypatch):
+def test_ingest_says_what_a_trial_verified(tmp_path, ingest):
     """the worker-count analysis §10, after the trial: the grid's 4-worker run, moved after the prediction, is scored once; ingest
     prints predicted against actual, the SLA, and the cost against now on the prediction's basis; recommend then
     counts it as verified. An incomplete trial closes the prediction as failed."""
     db, config = history(tmp_path, extra='\n[jobs.grid_shuffle]\nsla_s = 85\n')
     assert "stored as prediction" in run(app, ["recommend", "grid_shuffle", "--config", str(config)]).output
-    trials = iter([replace(TRIAL, started_at="2999-01-01T00:00:00+00:00")])
-    monkeypatch.setattr(spark.SparkCollector, "find", staticmethod(lambda paths: ([[Path("trial")]], [])))
-    monkeypatch.setattr(spark.SparkCollector, "collect", staticmethod(lambda files, t=None: next(trials)))
-    out = run(app, ["ingest", "trial", "--config", str(config)]).output
+    out = ingest(config, replace(TRIAL, started_at="2999-01-01T00:00:00+00:00"))
     assert re.search(r"scored [0-9a-f]{8}: 4 workers, predicted 52.5–56.0 s, actual 54.1 s \(inside the predicted range, "
                      r"\+3.0% against the point estimate\)", out)
     assert "SLA 85.0 s met · cost $0.0176 against $0.0206 before: a verified saving of $0.0030 (14%) on one run" in out
     assert "verified  1 trial scored, 0 failed" in run(app, ["recommend", "grid_shuffle", "--config", str(config)]).output
-    trials = iter([replace(TRIAL, app_id="early", started_at="2998-01-01T00:00:00+00:00", completeness=0.5,
-                           problems=["no application-end event"])])  # started first, after the prediction: the trial
-    out = run(app, ["ingest", "trial", "--config", str(config)]).output
+    out = ingest(config, replace(TRIAL, app_id="early", started_at="2998-01-01T00:00:00+00:00", completeness=0.5,
+                                 problems=["no application-end event"]))  # started first, after the prediction: the trial
     assert re.search(r"failed [0-9a-f]{8}: the 4-worker trial is incomplete \(no application-end event\)", out)
     out = run(app, ["accuracy", "grid_shuffle", "--config", str(config)]).output  # supersedes the '| failed' column
     assert re.search(r"\n  failed [0-9a-f]{8}: the 4-worker trial is incomplete", out)
@@ -248,7 +256,7 @@ def test_ingest_says_what_a_trial_verified(tmp_path, monkeypatch):
     assert [r[3] for r in store.predictions(db)] == ["failed", "open"]  # the second, from the 4-worker run, is another count
 
 
-def test_recommending_again_during_a_trial_changes_neither_its_decision_nor_its_score(tmp_path, monkeypatch):
+def test_recommending_again_during_a_trial_changes_neither_its_decision_nor_its_score(tmp_path, ingest):
     """the replay analysis §4's gap through the CLI. The worker-count analysis §10's 4-worker trial starts; before its log is ingested,
     recommend runs again (the same report) and with a looser SLA (another count, pending beside it). The trial is
     scored against the prediction made before it started, with that prediction's SLA, and takes it from a later run
@@ -261,34 +269,26 @@ def test_recommending_again_during_a_trial_changes_neither_its_decision_nor_its_
     (made,) = [r[0] for r in store.predictions(db)]
     assert masked(run(app, ["recommend", "grid_shuffle", "--config", str(config)]).output) == masked(first)
     assert run(app, ["recommend", "grid_shuffle", "--sla", "120", "--config", str(config)]).output.startswith("test 2 workers")
-    monkeypatch.setattr(spark.SparkCollector, "find", staticmethod(lambda paths: ([[Path("log")]], [])))
-
-    def ingest(p):
-        monkeypatch.setattr(spark.SparkCollector, "collect", staticmethod(lambda files, t=None: p))
-        return run(app, ["ingest", "log", "--config", str(config)]).output
-    assert f"scored {made}: 4 workers" in ingest(replace(TRIAL, app_id="later", started_at="2026-01-01T02:00:00+00:00"))
-    out = ingest(replace(TRIAL, started_at="2026-01-01T01:00:00+00:00"))
+    assert f"scored {made}: 4 workers" in ingest(config, replace(TRIAL, app_id="later", started_at="2026-01-01T02:00:00+00:00"))
+    out = ingest(config, replace(TRIAL, started_at="2026-01-01T01:00:00+00:00"))
     assert f"scored {made}: 4 workers, predicted 52.5–56.0 s" in out and "SLA 85.0 s met" in out
     assert f"takes prediction {made} from later, which started later and now checks none" in out
-    out = ingest(replace(TRIAL, app_id="two", config=replace(TRIAL.config, workers=2), started_at="2999-01-01T00:00:00+00:00"))
+    out = ingest(config, replace(TRIAL, app_id="two", config=replace(TRIAL.config, workers=2), started_at="2999-01-01T00:00:00+00:00"))
     assert re.search(r"scored [0-9a-f]{8}: 2 workers, predicted 74.5–88.6 s, .*\n.*SLA 120.0 s", out)
-    out = ingest(replace(TRIAL, app_id="repeat", started_at="2026-01-01T03:00:00+00:00"))
+    out = ingest(config, replace(TRIAL, app_id="repeat", started_at="2026-01-01T03:00:00+00:00"))
     assert f"checks no prediction: prediction {made} was checked by {TRIAL.app_id}, which started first" in out
-    out = ingest(replace(TRIAL, app_id="before", started_at="2025-12-31T00:00:00+00:00"))
+    out = ingest(config, replace(TRIAL, app_id="before", started_at="2025-12-31T00:00:00+00:00"))
     assert f"checks no prediction: it started before prediction {made} was made, so it is history, not a trial" in out
     assert [r[3] for r in store.predictions(db)] == ["scored", "open", "scored"]
 
 
-def test_a_trial_priced_on_another_basis_claims_no_saving(tmp_path, monkeypatch):
+def test_a_trial_priced_on_another_basis_claims_no_saving(tmp_path, ingest):
     """A prediction made on the window basis, its trial ingested after billing changed to lifecycle: the trial's cost is
     shown on the new basis and not compared with the baseline priced on the old one."""
-    db, config = history(tmp_path, extra='\n[jobs.grid_shuffle]\nsla_s = 85\n')
+    _, config = history(tmp_path, extra='\n[jobs.grid_shuffle]\nsla_s = 85\n')
     run(app, ["recommend", "grid_shuffle", "--config", str(config)])
     config.write_text(config.read_text().replace('billing = "window"', 'billing = "lifecycle"\ncluster_overhead_s = 275'))
-    monkeypatch.setattr(spark.SparkCollector, "find", staticmethod(lambda paths: ([[Path("trial")]], [])))
-    monkeypatch.setattr(spark.SparkCollector, "collect", staticmethod(
-        lambda files, t=None: replace(TRIAL, started_at="2999-01-01T00:00:00+00:00")))
-    out = run(app, ["ingest", "trial", "--config", str(config)]).output
+    out = ingest(config, replace(TRIAL, started_at="2999-01-01T00:00:00+00:00"))
     assert "on the lifecycle basis, not compared with before: the prediction was made on window" in out
     assert "verified saving" not in out and "no saving" not in out
 
@@ -309,12 +309,11 @@ WHAT_IFS = [["predict", "grid_shuffle", "--workers", n] for n in ("4", "2", "12"
     ["accuracy", "--research"]]
 
 
-def test_what_ifs_leave_the_history_unchanged_and_the_pending_trial_is_scored(tmp_path, monkeypatch):
+def test_what_ifs_leave_the_history_unchanged_and_the_pending_trial_is_scored(tmp_path, ingest):
     """Exploration is read-only (step 6B). recommend records the 4-worker trial; then predict at the trial's count and
     others, on another machine type and partition size, recommend --dry-run at other limits and margins, and accuracy
     leave the history byte-identical, so they can neither replace, supersede nor take the score of the pending trial:
     the next 4-worker run scores the prediction recommend made. The read-only connection refuses any write."""
-    import hashlib, sqlite3
     db, config = history(tmp_path, extra='\n[jobs.grid_shuffle]\nsla_s = 85\n')
     assert "stored as prediction" in run(app, ["recommend", "grid_shuffle", "--config", str(config)]).output
     (pending,), digest = store.predictions(db), lambda: hashlib.sha256((tmp_path / "t.db").read_bytes()).hexdigest()
@@ -326,10 +325,7 @@ def test_what_ifs_leave_the_history_unchanged_and_the_pending_trial_is_scored(tm
     assert store.predictions(db) == [pending] and pending[3] == "open"
     with pytest.raises(sqlite3.OperationalError, match="readonly"):
         store.connect(tmp_path / "t.db", readonly=True).execute("DELETE FROM predictions")
-    monkeypatch.setattr(spark.SparkCollector, "find", staticmethod(lambda paths: ([[Path("trial")]], [])))
-    monkeypatch.setattr(spark.SparkCollector, "collect", staticmethod(
-        lambda files, t=None: replace(TRIAL, started_at="2999-01-01T00:00:00+00:00")))
-    out = run(app, ["ingest", "trial", "--config", str(config)]).output
+    out = ingest(config, replace(TRIAL, started_at="2999-01-01T00:00:00+00:00"))
     assert f"scored {pending[0]}: 4 workers, predicted 52.5–56.0 s, actual 54.1 s" in out
     assert [r[3] for r in store.predictions(db)] == ["scored"]
 
@@ -367,15 +363,15 @@ def test_ingest_exit_codes(tmp_path):
     for log in (LOGS / "spark35").iterdir():
         (tmp_path / "mixed" / log.name).write_bytes(log.read_bytes())
     (tmp_path / "mixed/notes.txt").write_text("not a log"), (tmp_path / "mixed/aaa.zst").write_bytes(bytes(range(256)) * 16)
-    ingest = lambda path, *x: run(app, ["ingest", str(path), "--db", str(tmp_path / "t.db"), "--config",
+    ingest_path = lambda path, *x: run(app, ["ingest", str(path), "--db", str(tmp_path / "t.db"), "--config",
                                         str(tmp_path / "none.toml"), *x])
     for path, words in [("empty", "nothing ingested: no Spark event logs found"),
                         ("bad", "aaa.zst: not a readable zstd archive"), ("bad", "nothing ingested: every input was skipped"),
                         ("missing", "skipped " + str(tmp_path / "missing") + ": no such file or directory"),
                         ("mixed", "set instance_type under [jobs.fixture_narrow]")]:  # no machine type for any log
-        result = ingest(tmp_path / path)
+        result = ingest_path(tmp_path / path)
         assert result.exit_code == 1 and words in result.output and isinstance(result.exception, SystemExit), result.output
-    first, again = (ingest(tmp_path / "mixed", "--instance-type", "n2-standard-4") for _ in range(2))
+    first, again = (ingest_path(tmp_path / "mixed", "--instance-type", "n2-standard-4") for _ in range(2))
     assert first.exit_code == again.exit_code == 0
     assert "3 runs added, 0 already stored, 2 skipped" in first.output and "aaa.zst: not a readable zstd archive" in first.output
     assert "0 runs added, 3 already stored, 2 skipped" in again.output and "nothing ingested" not in again.output
@@ -393,12 +389,12 @@ def test_commands_on_an_empty_or_missing_history(tmp_path):
     store.connect(tmp_path / "empty.db")
     result = run(app, ["accuracy", "--db", str(tmp_path / "empty.db"), "--config", str(tmp_path / "none.toml")])
     assert result.exit_code == 0 and result.output.startswith("no trial predictions yet")
-    db, config = history(tmp_path / "h")
+    _, config = history(tmp_path / "h")
     result = run(app, ["accuracy", "nojob", "--config", str(config)])
     assert result.exit_code == 1 and "no runs of 'nojob' in this history; its jobs: grid_shuffle" in result.output
 
 
-def test_accuracy_keeps_forecast_coverage_sla_and_saving_apart(tmp_path, monkeypatch):
+def test_accuracy_keeps_forecast_coverage_sla_and_saving_apart(tmp_path, ingest):
     """The worker-count analysis §10's trial, scored: the four measures each over their own trials, and none called a p95. A what-if
     that tula predict stored before 0.1 is listed with its point and empirical bound and left out of all four. Priced on
     another basis, the trial claims no saving."""
@@ -406,22 +402,19 @@ def test_accuracy_keeps_forecast_coverage_sla_and_saving_apart(tmp_path, monkeyp
     store.add_prediction(db, "grid_shuffle", "predict", replace(SOURCE.config, workers=2), [SOURCE.app_id],
                          SOURCE.input_bytes, 80.2, 102.9, 0.0157, 0.0206, {"estimate": "stage"})  # an old what-if
     run(app, ["recommend", "grid_shuffle", "--config", str(config)])
-    monkeypatch.setattr(spark.SparkCollector, "find", staticmethod(lambda paths: ([[Path("trial")]], [])))
-    monkeypatch.setattr(spark.SparkCollector, "collect", staticmethod(
-        lambda files, t=None: replace(TRIAL, started_at="2999-01-01T00:00:00+00:00")))
-    run(app, ["ingest", "trial", "--config", str(config)])
+    ingest(config, replace(TRIAL, started_at="2999-01-01T00:00:00+00:00"))
     out = run(app, ["accuracy", "--config", str(config)]).output
     assert re.search(r"\n  open [0-9a-f]{8}: 2 workers, what-if point 80.2 s, empirical upper 102.9 s: no run has", out)
     assert "1 trial prediction from tula recommend: 1 scored, 0 failed, 0 not yet checked; 1 what-if stored by tula " \
            "predict before 0.1, listed and left out" in out
     mape = abs(model.two_number(SOURCE, 4).point - TRIAL.runtime_s) / TRIAL.runtime_s
-    for line in (f"  forecast accuracy   MAPE {mape:.1%} against the point estimate over 1 scored trial with conditions "
-                 "held; 1 inside the predicted range",
-                 "  guarded coverage    1 of 1 ran within the guarded runtime, the range end with the margin: not a "
-                 "calibrated p95",
+    for line in ((f"  forecast accuracy   MAPE {mape:.1%} against the point estimate over 1 scored trial with conditions "
+                  "held; 1 inside the predicted range"),
+                 ("  guarded coverage    1 of 1 ran within the guarded runtime, the range end with the margin: not a "
+                  "calibrated p95"),
                  "  SLA compliance      1 of 1 checked trials met their SLA; 0 late, 0 failed",
-                 "  realized saving     $0.0030, 14% of the baseline cost, over 1 trial run with conditions held: list "
-                 "price × measured runtime on the window basis, one run each, not the bill"):
+                 ("  realized saving     $0.0030, 14% of the baseline cost, over 1 trial run with conditions held: list "
+                  "price × measured runtime on the window basis, one run each, not the bill")):
         assert line in out.splitlines(), line
     assert "\nreplay backtest\n" not in out and "validation check" not in out.replace("the validation check tables", "")
     assert "replay backtest" in run(app, ["accuracy", "--research", "--config", str(config)]).output
@@ -431,16 +424,14 @@ def test_accuracy_keeps_forecast_coverage_sla_and_saving_apart(tmp_path, monkeyp
            "predicted on; 1 not compared" in out and "not compared with before: the prediction was made on window" in out
 
 
-def test_a_trial_predicted_before_its_basis_was_recorded_claims_no_saving(tmp_path, monkeypatch):
+def test_a_trial_predicted_before_its_basis_was_recorded_claims_no_saving(tmp_path, ingest):
     """A history from before step 6 holds trial predictions with no billing basis or price file recorded: their
     baseline may be on another basis, so neither ingest nor accuracy subtracts a trial's cost from it."""
     db, config = history(tmp_path)
     store.add_prediction(db, "grid_shuffle", "recommend", replace(SOURCE.config, workers=5), [SOURCE.app_id],
                          SOURCE.input_bytes, 48.1, 63.5, 0.0188, 0.0206, {})
-    monkeypatch.setattr(spark.SparkCollector, "find", staticmethod(lambda paths: ([[Path("trial")]], [])))
-    monkeypatch.setattr(spark.SparkCollector, "collect", staticmethod(lambda files, t=None: replace(
-        TRIAL, app_id="five", config=replace(TRIAL.config, workers=5), started_at="2999-01-01T00:00:00+00:00")))
-    out = run(app, ["ingest", "trial", "--config", str(config)]).output
+    out = ingest(config, replace(TRIAL, app_id="five", config=replace(TRIAL.config, workers=5),
+                                 started_at="2999-01-01T00:00:00+00:00"))
     assert "not compared with before: the prediction was made on unrecorded billing and unrecorded prices" in out
     out = run(app, ["accuracy", "--config", str(config)]).output
     assert "  realized saving     none yet: no scored trial with conditions held, on the prices and basis it was " \
@@ -448,18 +439,15 @@ def test_a_trial_predicted_before_its_basis_was_recorded_claims_no_saving(tmp_pa
     assert "  SLA compliance      none yet: no checked trial with an SLA" in out and "1 of 1 ran within the guarded" in out
 
 
-def test_same_label_changed_price_values_suppresses_saving(tmp_path, monkeypatch):
+def test_same_label_changed_price_values_suppresses_saving(tmp_path, monkeypatch, ingest):
     original_load = cli.plugins.load
-    db, config = history(tmp_path, extra='\n[jobs.grid_shuffle]\nsla_s = 85\n')
+    _, config = history(tmp_path, extra='\n[jobs.grid_shuffle]\nsla_s = 85\n')
     run(app, ["recommend", "grid_shuffle", "--config", str(config)])
     changed = {**prices, "machines": {**prices["machines"], "n2-standard-4":
                {**prices["machines"]["n2-standard-4"], "per_hour": 2.0}}}
     monkeypatch.setattr(cli.plugins, "load", lambda group, name: type("Price", (), {"prices": lambda self, x: changed})()
                         if group == "prices" else original_load(group, name))
-    monkeypatch.setattr(spark.SparkCollector, "find", staticmethod(lambda paths: ([[Path("trial")]], [])))
-    monkeypatch.setattr(spark.SparkCollector, "collect", staticmethod(
-        lambda files, t=None: replace(TRIAL, started_at="2999-01-01T00:00:00+00:00")))
-    out = run(app, ["ingest", "trial", "--config", str(config)]).output
+    out = ingest(config, replace(TRIAL, started_at="2999-01-01T00:00:00+00:00"))
     assert "different or unrecorded price values" in out and "verified saving" not in out
 
 

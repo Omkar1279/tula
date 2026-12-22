@@ -6,6 +6,7 @@ from typer.testing import CliRunner
 
 from tula import model, store
 from tula.cli import app
+from tula.schema import Settings
 from test_spark import LOGS, profiles
 
 prices = model.data("prices/gcp-us-central1")
@@ -87,7 +88,6 @@ def test_recommend_without_an_sla_is_an_estimate_without_a_trial(tmp_path):
 
 
 def test_settings_file_sets_the_sla(tmp_path):
-    from tula.schema import Settings
     assert Settings.load(tmp_path / "missing.toml") == Settings()
     config, db = tmp_path / "tula.toml", tmp_path / "t.db"
     config.write_text(f'db = "{db}"\nworkers = [2, 4]\n\n[jobs.fixture_narrow]\nsla_s = 60\n')

@@ -142,9 +142,11 @@ def test_break_even_in_floats():
 def test_meeting_the_deadline_can_lose_money():
     """Each count below meets its runtime limit and costs more than now: the deadline and the saving are separate checks."""
     c0 = model.cost(six, T0, prices, WINDOW)
-    assert 41.5 <= 85 and 41.5 > model.break_even(c0, at(8), prices, WINDOW) and costs_near(8, 41.5, 0.02432)  # +18%
+    eight, sla = 41.5, 85  # the worker-count analysis §10: 8 workers' point estimate meets --sla 85s
+    assert eight <= sla and eight > model.break_even(c0, at(8), prices, WINDOW) and costs_near(8, eight, 0.02432)  # +18%
     assert model.break_even(model.cost(six, T0, prices, STATED), at(8), prices, STATED) is None  # lifecycle: never
-    assert 39.3 <= 40 < T0 and costs_near(10, 39.3, 0.02814) and near(model.cost(at(10), 39.3, prices, WINDOW) / c0 - 1, 0.37, 2)
+    ten, tight = 39.3, 40  # the worker-count analysis §10: only 10 workers meet --sla 40s, which the current count misses
+    assert ten <= tight < T0 and costs_near(10, ten, 0.02814) and near(model.cost(at(10), ten, prices, WINDOW) / c0 - 1, 0.37, 2)
     loose = model.cost(replace(four, workers=2), 210 * 60, prices, WINDOW) / model.cost(four, 70 * 60, prices, WINDOW)
     assert loose == pytest.approx(630 / 350)  # 2 workers at 3x the time: 630 node-minutes against 350
     # A guarded runtime: five workers save at the point estimate, 48.1 s, and lose at the range end with the shuffle

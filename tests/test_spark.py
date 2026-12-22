@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 
 import msgspec
+import numpy as np
 import pytest
 import zstandard
 from msgspec.structs import replace
@@ -54,7 +55,7 @@ def test_classes_and_skew_on_real_logs():
     p = profiles("spark35")
     assert [p[j].shape()["class"] for j in p] == ["narrow", "shuffle-heavy", "shuffle-heavy"]  # skew is under 256 MB
     join_skew = lambda job: next(s.size_deciles[-1] / s.size_deciles[5] for s in p[job].stages if len(s.parents) == 2)
-    assert join_skew("fixture_skewed") > 5 > 2 > join_skew("fixture_shuffle")
+    assert join_skew("fixture_skewed") > 5 and join_skew("fixture_shuffle") < 2
 
 
 @pytest.mark.parametrize("largest, median, read, written, cls", [
@@ -173,11 +174,9 @@ def test_spark_sizes(value, unit, expected):
 def test_first_wave_warm_up_is_measured_per_core_and_skips_hot_partitions():
     """Two executors of 2 cores: each core's first task runs 10 s, later ones 3 s, so the warm-up is 4 x 7 s. A first
     task over 5x the median size is a hot partition, and too few later tasks give no estimate."""
-    import numpy as np
-    from tula.spark import _first_wave
     run = np.array([10, 10, 10, 10, 3, 3, 3, 3.0])
     launch, executor, size = np.array([0, 0, 0, 0, 11, 11, 11, 11.0]), np.array([0, 0, 1, 1, 0, 0, 1, 1.0]), np.ones(8)
-    assert _first_wave(run, size, launch, executor, [2, 2]) == 28.0
+    assert spark._first_wave(run, size, launch, executor, [2, 2]) == 28.0
     hot = size.copy(); hot[0] = 50
-    assert _first_wave(run, hot, launch, executor, [2, 2]) == 21.0
-    assert _first_wave(run[:6], size[:6], launch[:6], executor[:6], [2, 2]) == 0.0
+    assert spark._first_wave(run, hot, launch, executor, [2, 2]) == 21.0
+    assert spark._first_wave(run[:6], size[:6], launch[:6], executor[:6], [2, 2]) == 0.0

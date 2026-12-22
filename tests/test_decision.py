@@ -22,6 +22,7 @@ prices = model.data("prices/gcp-us-central1")
 p = profiles("spark35")["fixture_shuffle"]
 four = replace(p.config, instance_type="n2-standard-4", workers=4, executors_per_node=2, cores_per_executor=2,
                executor_memory_gib=5.8193359375)
+two = replace(four, workers=2)
 GRID = Path(__file__).parents[1] / "benchmarks/results/dataproc-grid-n2.json"
 REPLAY = Path(__file__).parents[1] / "benchmarks/results/regret-n2.json"
 grid = lambda: msgspec.json.decode(GRID.read_bytes(), type=list[WorkloadProfile])
@@ -50,7 +51,6 @@ def fixed(p50_minutes: dict, bound=SHUFFLE_BOUND, seen=None):
 
 def test_boundary_fixture_95_minutes_keeps_four_and_93_tests_two():
     """docs/model.md §4: 4 workers + a master at 70 min against 2 + a master forecast at 95 or 93 min, 120 min SLA."""
-    two = replace(four, workers=2)
     assert 4 * 70 + 70 == 350 and 2 * 95 + 95 == 285  # node-minutes, the master priced like a worker
     assert abs(1 - model.cost(two, 95 * MINUTE, prices) / model.cost(four, 70 * MINUTE, prices) - 0.186) < 1e-3
     assert abs(95 * math.exp(SHUFFLE_BOUND) - 121.86) < 0.01 and abs(93 * math.exp(SHUFFLE_BOUND) - 119.30) < 0.01
@@ -121,7 +121,7 @@ def test_only_the_worker_count_changes():
 def test_master_and_worker_billing():
     """(workers + 1 master) x (machine + 4 vCPUs x fee) x billed seconds, per second after the first minute."""
     node = 0.194236 + 4 * 0.01
-    assert abs(model.cost(replace(four, workers=2), 3600, prices) - 3 * node) < 1e-12
+    assert abs(model.cost(two, 3600, prices) - 3 * node) < 1e-12
     assert abs(model.cost(four, 90, prices) - 5 * node * 90 / 3600) < 1e-12
     assert model.cost(four, 30, prices) == model.cost(four, 60, prices)
 
@@ -130,7 +130,7 @@ def test_warm_up_is_counted_once():
     """Work at the new config is steady work plus warm-up per first task times the new first wave, nothing more."""
     stage = replace(p.stages[2], tasks_done=96, task_time_s=[2.0, 3.0, 12.0, 240.0], input_bytes=96 * 64 * MB,
                     first_wave_s=40.0)  # 8 first-wave tasks at 2 workers: 5 s each
-    two, six = replace(four, workers=2), replace(four, workers=6)
+    six = replace(four, workers=6)
     assert model.stage_time(stage, two, two, 0, model.same(0.77)) == \
         model.stage_time(replace(stage, first_wave_s=0.0), two, two, 0, model.same(0.77))  # the source predicts itself
     assert abs(model.stage_time(stage, two, six, 0, model.same(0.77)) - (240 - 40 + 5 * 24) / 24) < 1e-9
@@ -272,7 +272,7 @@ def test_evaluate_passes_every_policy_to_decide_and_reads_target_runs_only_to_ju
 def test_accuracy_never_calls_a_guarded_runtime_a_p95(tmp_path):
     """Supersedes the 'upper/guarded' column: accuracy names a trial's guarded runtime as such, never a p95, and its
     coverage line says it is not a calibrated one."""
-    db, out, d = history(tmp_path, 100)
+    _, out, d = history(tmp_path, 100)
     assert "  guarded runtime is not a calibrated p95" in out.splitlines()  # the evidence, one part per line
     result = CliRunner().invoke(app, ["accuracy", "--config", str(tmp_path / "tula.toml")])
     (line,) = [x for x in result.output.splitlines() if x.startswith("  open ")]
@@ -306,11 +306,10 @@ def test_the_calibration_rank_matches_exact_arithmetic_and_covers_95_percent():
 
 def test_a_job_needs_19_held_scores_for_its_own_bound(tmp_path):
     db = store.connect(tmp_path / "tula.db")
-    c = replace(four, workers=2)
-    store.add_run(db, replace(p, config=c, app_id="basis"))
+    store.add_run(db, replace(p, config=two, app_id="basis"))
     for i in range(19):
-        store.add_prediction(db, p.job, "predict", c, ["basis"], p.input_bytes, 1.0, 1.2, None, None, {})
-        store.add_run(db, replace(p, config=c, app_id=f"run{i}", runtime_s=1.0 + i / 100,
+        store.add_prediction(db, p.job, "predict", two, ["basis"], p.input_bytes, 1.0, 1.2, None, None, {})
+        store.add_run(db, replace(p, config=two, app_id=f"run{i}", runtime_s=1.0 + i / 100,
                                   started_at=f"2999-01-01T00:00:{i:02}+00:00"))
         own = store.residuals(db, p.job)
         p50, p95 = model.estimate([p], p.config, model.data("constants"), own)
@@ -320,10 +319,9 @@ def test_a_job_needs_19_held_scores_for_its_own_bound(tmp_path):
 
 def test_duplicate_runs_are_one_observation(tmp_path):
     db = store.connect(tmp_path / "tula.db")
-    c = replace(four, workers=2)
     store.add_run(db, replace(p, app_id="basis", config=four, started_at="2000-01-01T00:00:00+00:00"))
-    store.add_prediction(db, p.job, "predict", c, ["basis"], p.input_bytes, 60.0, 80.0, 0.02, 0.03, {})
-    run = replace(p, config=c, started_at="2999-01-01T00:00:00+00:00")
+    store.add_prediction(db, p.job, "predict", two, ["basis"], p.input_bytes, 60.0, 80.0, 0.02, 0.03, {})
+    run = replace(p, config=two, started_at="2999-01-01T00:00:00+00:00")
     assert store.add_run(db, run) and not store.add_run(db, run)
     assert len(store.runs(db)) == 2 and len(store.residuals(db, p.job)) == 1
 
@@ -331,19 +329,17 @@ def test_duplicate_runs_are_one_observation(tmp_path):
 def test_a_run_that_started_before_the_prediction_never_scores_it(tmp_path):
     """No future information: a late-imported earlier run is history, not the trial's outcome."""
     db = store.connect(tmp_path / "tula.db")
-    c = replace(four, workers=2)
-    store.add_prediction(db, p.job, "predict", c, ["x"], 1e9, 60.0, 80.0, 0.02, 0.03, {})
-    store.add_run(db, replace(p, config=c, started_at="2000-01-01T00:00:00+00:00"))
+    store.add_prediction(db, p.job, "predict", two, ["x"], 1e9, 60.0, 80.0, 0.02, 0.03, {})
+    store.add_run(db, replace(p, config=two, started_at="2000-01-01T00:00:00+00:00"))
     assert [r[3] for r in store.predictions(db)] == ["open"]
 
 
 def test_a_failed_trial_is_not_erased_by_a_later_success(tmp_path):
     db = store.connect(tmp_path / "tula.db")
-    c = replace(four, workers=2)
-    pid = store.add_prediction(db, p.job, "recommend", c, ["x"], 1e9, 60.0, 80.0, 0.02, 0.03, {})
-    store.add_run(db, replace(p, app_id="crashed", config=c, completeness=0.0, started_at="2999-01-01T00:00:00+00:00",
+    pid = store.add_prediction(db, p.job, "recommend", two, ["x"], 1e9, 60.0, 80.0, 0.02, 0.03, {})
+    store.add_run(db, replace(p, app_id="crashed", config=two, completeness=0.0, started_at="2999-01-01T00:00:00+00:00",
                               problems=["no application-end event: the application crashed or the log was cut short"]))
-    store.add_run(db, replace(p, app_id="retry", config=c, started_at="2999-01-02T00:00:00+00:00"))
+    store.add_run(db, replace(p, app_id="retry", config=two, started_at="2999-01-02T00:00:00+00:00"))
     (row,) = [r for r in store.predictions(db) if r[0] == pid]
     assert row[3] == "failed" and row[8] is None  # the failure stays; the retry scores nothing
     assert db.execute("SELECT scored_app_id FROM predictions WHERE id = ?", (pid,)).fetchone()[0] == "crashed"
@@ -352,12 +348,11 @@ def test_a_failed_trial_is_not_erased_by_a_later_success(tmp_path):
 def test_a_failed_trial_holds_when_its_retry_is_ingested_first(tmp_path):
     """The trial is the first run to start after the prediction, whatever order the logs arrive in (docs/model.md §5)."""
     db = store.connect(tmp_path / "tula.db")
-    c = replace(four, workers=2)
     store.add_run(db, replace(p, app_id="basis", config=four, started_at="2000-01-01T00:00:00+00:00"))
-    pid = store.add_prediction(db, p.job, "recommend", c, ["basis"], 1e9, 60.0, 80.0, 0.02, 0.03, {})
-    store.add_run(db, replace(p, app_id="retry", config=c, started_at="2999-01-02T00:00:00+00:00"))
+    pid = store.add_prediction(db, p.job, "recommend", two, ["basis"], 1e9, 60.0, 80.0, 0.02, 0.03, {})
+    store.add_run(db, replace(p, app_id="retry", config=two, started_at="2999-01-02T00:00:00+00:00"))
     assert [r[3] for r in store.predictions(db)] == ["scored"] and len(store.residuals(db, p.job)) == 1
-    store.add_run(db, replace(p, app_id="crashed", config=c, completeness=0.0, started_at="2999-01-01T00:00:00+00:00",
+    store.add_run(db, replace(p, app_id="crashed", config=two, completeness=0.0, started_at="2999-01-01T00:00:00+00:00",
                               problems=["no application-end event"]))
     (row,) = store.predictions(db)
     assert row[3] == "failed" and row[8] is None and row[9] is None and store.residuals(db, p.job) == []
@@ -366,10 +361,9 @@ def test_a_failed_trial_holds_when_its_retry_is_ingested_first(tmp_path):
 
 def test_the_earliest_run_scores_a_prediction_whatever_the_ingest_order(tmp_path):
     db = store.connect(tmp_path / "tula.db")
-    c = replace(four, workers=2)
-    store.add_prediction(db, p.job, "predict", c, ["x"], 1e9, 60.0, 80.0, 0.02, 0.03, {})
-    first = replace(p, app_id="first", config=c, started_at="2999-01-01T00:00:00+00:00")
-    later = replace(p, app_id="later", config=c, runtime_s=p.runtime_s * 2, started_at="2999-01-02T00:00:00+00:00")
+    store.add_prediction(db, p.job, "predict", two, ["x"], 1e9, 60.0, 80.0, 0.02, 0.03, {})
+    first = replace(p, app_id="first", config=two, started_at="2999-01-01T00:00:00+00:00")
+    later = replace(p, app_id="later", config=two, runtime_s=p.runtime_s * 2, started_at="2999-01-02T00:00:00+00:00")
     for run in (later, first, later):
         store.add_run(db, run)
     (row,) = store.predictions(db)
@@ -380,12 +374,11 @@ def test_a_trial_already_running_is_scored_after_its_prediction_is_superseded(tm
     """the prediction-matching analysis's open gap, closed: a newer prediction made while the trial runs doesn't take it, since a run
     checks the latest prediction made before it started."""
     db = store.connect(tmp_path / "tula.db")
-    c = replace(four, workers=2)
-    first = store.add_prediction(db, p.job, "recommend", c, ["x"], 1e9, 60.0, 80.0, 0.02, 0.03, {})
+    first = store.add_prediction(db, p.job, "recommend", two, ["x"], 1e9, 60.0, 80.0, 0.02, 0.03, {})
     db.execute("UPDATE predictions SET created_at = '2999-01-01T00:00:00+00:00' WHERE id = ?", (first,))
-    second = store.add_prediction(db, p.job, "predict", c, ["x"], 1e9, 61.0, 81.0, 0.02, 0.03, {})
+    second = store.add_prediction(db, p.job, "predict", two, ["x"], 1e9, 61.0, 81.0, 0.02, 0.03, {})
     db.execute("UPDATE predictions SET created_at = '2999-01-03T00:00:00+00:00' WHERE id = ?", (second,))
-    store.add_run(db, replace(p, app_id="trial", config=c, started_at="2999-01-02T00:00:00+00:00"))  # started in between
+    store.add_run(db, replace(p, app_id="trial", config=two, started_at="2999-01-02T00:00:00+00:00"))  # started in between
     assert {r[0]: r[3] for r in store.predictions(db)} == {first: "scored", second: "open"}
 
 
@@ -447,25 +440,24 @@ def test_each_run_checks_the_latest_prediction_made_before_it_started_whatever_t
 
 def test_pending_predictions_are_matched_after_a_restart(tmp_path):
     """Nothing is held in memory: predictions made by one process are matched by the runs a later one ingests."""
-    path, c = tmp_path / "tula.db", replace(four, workers=2)
+    path = tmp_path / "tula.db"
     with store.connect(path) as db:
-        ids = [store.add_prediction(db, p.job, "recommend", c, ["x"], 1e9, 60.0, 80.0, 0.02, 0.03, {}) for _ in range(2)]
+        ids = [store.add_prediction(db, p.job, "recommend", two, ["x"], 1e9, 60.0, 80.0, 0.02, 0.03, {}) for _ in range(2)]
         for pid, minute in zip(ids, (1, 3)):
             db.execute("UPDATE predictions SET created_at = ? WHERE id = ?", (at(minute), pid))
     db.close()
-    for app, minute in [("late", 4), ("trial", 2), ("late", 4)]:
+    for app_id, minute in [("late", 4), ("trial", 2), ("late", 4)]:
         db = store.connect(path)
-        store.add_run(db, replace(p, app_id=app, config=c, started_at=at(minute)))
+        store.add_run(db, replace(p, app_id=app_id, config=two, started_at=at(minute)))
         db.close()
     assert [(r[3], r[8]) for r in store.predictions(store.connect(path))] == [("scored", p.runtime_s)] * 2
 
 
 def test_repeated_ingestion_scores_a_prediction_once(tmp_path):
     db = store.connect(tmp_path / "tula.db")
-    c = replace(four, workers=2)
-    store.add_prediction(db, p.job, "predict", c, ["x"], 1e9, 60.0, 80.0, 0.02, 0.03, {})
-    first = replace(p, app_id="first", config=c, started_at="2999-01-01T00:00:00+00:00")
-    later = replace(p, app_id="later", config=c, runtime_s=p.runtime_s * 2, started_at="2999-01-02T00:00:00+00:00")
+    store.add_prediction(db, p.job, "predict", two, ["x"], 1e9, 60.0, 80.0, 0.02, 0.03, {})
+    first = replace(p, app_id="first", config=two, started_at="2999-01-01T00:00:00+00:00")
+    later = replace(p, app_id="later", config=two, runtime_s=p.runtime_s * 2, started_at="2999-01-02T00:00:00+00:00")
     for run in (first, first, later, first):
         store.add_run(db, run)
     (row,) = store.predictions(db)
@@ -477,7 +469,7 @@ def test_repeated_ingestion_scores_a_prediction_once(tmp_path):
 def test_n2_grid_forecast_from_six_workers_to_two_is_within_25_percent():
     runs = msgspec.json.decode(GRID.read_bytes(), type=list[WorkloadProfile])
     six = [r for r in runs if r.job == "grid_shuffle" and r.config.workers == 6 and r.config.input_split_bytes == 64 * MB]
-    two = [r.runtime_s for r in runs if r.job == "grid_shuffle" and r.config.workers == 2 and r.config.input_split_bytes == 64 * MB]
+    measured = [r.runtime_s for r in runs if r.job == "grid_shuffle" and r.config.workers == 2 and r.config.input_split_bytes == 64 * MB]
     p50 = model.estimate(six, replace(six[0].config, workers=2), model.data("constants"), (), None,
                          prices["machines"])[0]
-    assert abs(p50 / sorted(two)[1] - 1) <= 0.25
+    assert abs(p50 / sorted(measured)[1] - 1) <= 0.25

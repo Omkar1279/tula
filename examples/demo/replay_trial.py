@@ -10,7 +10,7 @@ lines are unchanged, and so is everything else in the log. Nothing else is read 
 import argparse
 import json
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 HERE = Path(__file__).parent
@@ -35,7 +35,7 @@ def main() -> None:
     out = args.output / log.name
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text("".join(json.dumps(shift(e, by), separators=(",", ":")) + "\n" for e in events))
-    when = lambda ms: datetime.fromtimestamp(ms / 1000, timezone.utc).isoformat(timespec="seconds")
+    when = lambda ms: datetime.fromtimestamp(ms / 1000, UTC).isoformat(timespec="seconds")
     print(f"wrote {out.relative_to(HERE) if out.is_relative_to(HERE) else out}: the recorded run {log.name}, every time moved {by / 86400000:+.2f} days, from "
           f"{when(start)} to {when(start + by)}; durations and event order unchanged")
 

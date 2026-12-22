@@ -1,5 +1,6 @@
 """Tula's documents: a Run's body is a WorkloadProfile, and Config is the value runs and predictions share."""
 import hashlib
+from pathlib import Path
 
 import msgspec
 
@@ -107,5 +108,4 @@ class Settings(msgspec.Struct, kw_only=True, forbid_unknown_fields=True):
 
     @classmethod
     def load(cls, path) -> "Settings":
-        from pathlib import Path
         return msgspec.toml.decode(Path(path).read_bytes(), type=cls) if Path(path).exists() else cls()

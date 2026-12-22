@@ -1,13 +1,11 @@
 """The history: one SQLite file. A run is stored once and never changed; a prediction is checked once, by the first
 run with its job and config to start after it and before a newer prediction for them was made."""
+import math
 import sqlite3
 import uuid
-from datetime import datetime, timezone
-from pathlib import Path
-
+from datetime import UTC, datetime
 from importlib.metadata import version
-
-import math
+from pathlib import Path
 
 import msgspec
 
@@ -75,13 +73,13 @@ def _check_schema(db: sqlite3.Connection, path) -> None:
     try:
         expected.executescript(_DDL)
         for table in ("runs", "predictions"):
-            columns = lambda con: [(r[1], r[2], r[3], r[5], r[6]) for r in con.execute(f"PRAGMA table_xinfo({table})")]
+            columns = lambda con, table=table: [(r[1], r[2], r[3], r[5], r[6]) for r in con.execute(f"PRAGMA table_xinfo({table})")]
             if columns(db) != columns(expected):
                 raise UnsupportedSchemaError(
                     f"unsupported Tula history schema at {path} ({table} columns differ from version 2). "
                     "The file was not changed. Keep it as a backup and reingest event logs into a new --db path."
                 )
-            foreign_keys = lambda con: con.execute(f"PRAGMA foreign_key_list({table})").fetchall()
+            foreign_keys = lambda con, table=table: con.execute(f"PRAGMA foreign_key_list({table})").fetchall()
             if foreign_keys(db) != foreign_keys(expected):
                 raise UnsupportedSchemaError(
                     f"unsupported Tula history schema at {path} ({table} foreign keys differ from version 2). "
@@ -93,7 +91,7 @@ def _check_schema(db: sqlite3.Connection, path) -> None:
                 "The file was not changed. Keep it as a backup and reingest event logs into a new --db path."
             )
         for table in ("runs", "predictions"):
-            indexes = lambda con: {r[1]: (r[2], r[3], r[4],
+            indexes = lambda con, table=table: {r[1]: (r[2], r[3], r[4],
                          tuple(x[2] for x in con.execute(f'PRAGMA index_info("{r[1]}")')),
                          con.execute("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?", (r[1],)).fetchone()[0])
                          for r in con.execute(f"PRAGMA index_list({table})")}
@@ -191,7 +189,7 @@ def add_prediction(db: sqlite3.Connection, job: str, kind: str, config, based_on
     """Store a prediction, never changed afterwards but for its score. Runs with its config that start after it are
     its trials, until a newer one for the same job and config is made; the older open one is then labelled
     'superseded', and a run that started before the newer one can still score it (`trial`)."""
-    pid, now = uuid.uuid4().hex[:8], datetime.now(timezone.utc).isoformat(timespec="seconds")
+    pid, now = uuid.uuid4().hex[:8], datetime.now(UTC).isoformat(timespec="seconds")
     with db:
         db.execute("UPDATE predictions SET status = 'superseded' WHERE job = ? AND config_hash = ? AND status = 'open'",
                    (job, config.hash()))
@@ -224,4 +222,4 @@ def residuals(db: sqlite3.Connection, job: str) -> list[float]:
                       "status = 'scored' AND conditions = '[]' AND "
                       "coalesce(json_extract(input_files, '$.estimate'), 'stage') = 'stage' ORDER BY created_at",
                       (job,)).fetchall()
-    return [math.log(actual / p50) for app, p50, actual in {r[0]: r for r in rows}.values()]
+    return [math.log(actual / p50) for _, p50, actual in {r[0]: r for r in rows}.values()]

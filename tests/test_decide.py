@@ -11,7 +11,6 @@ from msgspec.structs import replace
 
 from tula import model
 from tula.schema import WorkloadProfile
-from test_decision import MB
 from test_two_number import example, numbers, runs
 
 prices, constants = model.data("prices/gcp-us-central1"), model.data("constants")
@@ -234,7 +233,7 @@ def test_a_limit_at_or_under_the_fixed_time_is_met_by_no_count():
 def test_where_the_billing_minimum_binds_the_closed_form_does_not_decide():
     """Window with the 60 s minimum: a 20 s job is billed 60 s at every count, so the cost is proportional to the
     node count and the fewest workers are cheapest, while N_econ, which ignores the minimum, says about 11."""
-    s, n0, W, F, _, _ = numbers(example)  # rescaled to 456 task-seconds on 24 slots in 20 s: B = 1 s, A = 114 worker-s
+    W, F = numbers(example)[2:4]  # rescaled to 456 task-seconds on 24 slots in 20 s: B = 1 s, A = 114 worker-s
     short = replace(example, runtime_s=20.0, stages=[
         replace(x, task_time_s=x.task_time_s[:3] + [x.task_time_s[3] * 456 / (W + F)], first_wave_s=0.0) for x in example.stages])
     d = model.decide([short], list(range(2, 13)), None, prices, constants)

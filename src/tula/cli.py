@@ -3,11 +3,11 @@ recommend decides and records the trial prediction (--dry-run records nothing); 
 predict, deprecated, is a what-if that records nothing. Every runtime, cost and decision comes from the library
 (model.decide, model.cost); this module resolves settings and prints."""
 import hashlib
-from importlib.metadata import version as package_version
 import json
 import re
 import sqlite3
 import statistics
+from importlib.metadata import version as package_version
 from pathlib import Path
 
 import msgspec
@@ -133,8 +133,8 @@ def ingest(paths: list[Path], db: Path = DB, config: Path = CONFIG,
             continue
         machine = p.config.instance_type or cfg.jobs.get(p.job, Job()).instance_type or cfg.instance_type
         if not machine:
-            skipped.append((files[0], f"{p.job}'s machine type is unknown, since event logs don't record it: pass "
-                                      f"--instance-type, or set instance_type under [jobs.{p.job}] in {config}"))
+            skipped.append((files[0], (f"{p.job}'s machine type is unknown, since event logs don't record it: pass "
+                                       f"--instance-type, or set instance_type under [jobs.{p.job}] in {config}")))
             continue
         p, s = replace(p, config=replace(p.config, instance_type=machine)), p.shape()
         before = store.trial(con, p)  # the prediction this run is a trial of, and the run that checks it until now
@@ -221,7 +221,7 @@ def predict(job: str, workers: int = typer.Option(None), machine: str = typer.Op
     """Deprecated: use tula recommend JOB --dry-run. A what-if, never stored, so it can't supersede or take the score
     of a trial prediction. With only the worker count changed, its numbers are decide()'s, the ones tula recommend
     prints; a machine-type or partition what-if uses the stage estimator, experimental and outside the supported worker-count trial."""
-    cfg, con, prices, billing = _setup(config, db)
+    _, con, prices, billing = _setup(config, db)
     constants, (runs, _) = model.data("constants"), _runs(con, job)
     if not runs:
         fail(f"no complete run of {job!r}: {HINTS['no complete run']}")
@@ -305,8 +305,8 @@ def recommend(job: str,
                                   f"{t(sla - trial['guarded'])} headroom"))
     numbers.append(("cost per run", f"{money(c0)} (list price)", trial and span(trial["cost_point"], trial["cost"], money, " to ")))
     if trial:
-        numbers += [("saving per run", "", f"{span(c0 - trial['cost'], c0 - trial['cost_point'], money, ' to ')} ("
-                     f"{span(trial['saving'] / c0, 1 - trial['cost_point'] / c0, lambda x: f'{x:.0%}', ' to ')})"),
+        numbers += [("saving per run", "", (f"{span(c0 - trial['cost'], c0 - trial['cost_point'], money, ' to ')} ("
+                     f"{span(trial['saving'] / c0, 1 - trial['cost_point'] / c0, lambda x: f'{x:.0%}', ' to ')})")),
                     ("break-even runtime", "", f"{t(trial['break_even'])}: any slower costs more than now")]
     typer.echo("")
     for label, now, estimate in numbers:
@@ -359,15 +359,19 @@ def recommend(job: str,
                    f"runtime against the range, the SLA, and its cost against now.\n  Rerunning tula recommend for {job} "
                    f"replaces this prediction only for runs that start after that: a trial already running keeps it.")
         typer.echo(f"stored as prediction {pid}: the next run with this config is scored against it")
+    elif sla is None:
+        typer.echo(f"\nnext      give a runtime limit, such as --sla 2h, or sla_s under [jobs.{job}] in tula.toml, to get "
+                   "a trial")
+    elif d.verdict == "no supported downsizing decision":
+        typer.echo("\nnext      the current count misses the SLA already, and Tula never tests a larger count: raise the "
+                   "limit or speed the job up. List larger counts in workers in tula.toml to see where the point estimate "
+                   "meets it (analysis only)")
+    elif not any(r["workers"] < c.workers for r in d.rows):
+        typer.echo(f"\nnext      no count below the current {c.workers} is allowed: workers in tula.toml, else from the "
+                   f"price file's minimum, {prices['min_workers']}")
     else:
-        typer.echo("\nnext      " + (
-            f"give a runtime limit, such as --sla 2h, or sla_s under [jobs.{job}] in tula.toml, to get a trial"
-            if sla is None else "the current count misses the SLA already, and Tula never tests a larger count: raise the "
-            "limit or speed the job up. List larger counts in workers in tula.toml to see where the point estimate meets it "
-            "(analysis only)" if d.verdict == "no supported downsizing decision" else
-            f"no count below the current {c.workers} is allowed: workers in tula.toml, else from the price file's minimum, "
-            f"{prices['min_workers']}" if not any(r["workers"] < c.workers for r in d.rows) else "nothing to test now: "
-            "ingest new runs as they happen, and run recommend again when the code, the input or the SLA changes"))
+        typer.echo("\nnext      nothing to test now: ingest new runs as they happen, and run recommend again when the "
+                   "code, the input or the SLA changes")
 
 
 def _risks(job: str, d: model.Decision, sla: float | None, trial: dict | None, cls: str, runs: int, t) -> None:
@@ -394,7 +398,7 @@ def _verified(con, job: str, t) -> None:
         typer.echo(f"verified  none yet: no trial of {job} has been scored, so every number above is measured or estimated")
         return
     pid, _, _, status, _, p50, _, _, actual, _, changed, *_ = done[-1]
-    typer.echo(f"verified  {len(done)} trial{'s' * (len(done) != 1)} scored, {sum(r[3] == 'failed' for r in done)} failed; "
+    typer.echo(f"verified  {plural(len(done), 'trial')} scored, {sum(r[3] == 'failed' for r in done)} failed; "
                f"latest {pid}: " + ("failed" if status == "failed" else f"{t(actual)} against {t(p50)} estimated "
                f"({actual / p50 - 1:+.1%}), {'conditions held' if changed == '[]' else 'conditions changed'}") +
                f". tula accuracy {job} lists them.")
@@ -439,7 +443,7 @@ def accuracy(job: str = typer.Argument(None, help="Only this job's predictions [
                                            "benchmark evidence on the stage estimator, not checked predictions.")):
     """Checked predictions, read-only: each stored prediction and what checked it, then forecast accuracy, guarded
     runtime coverage, SLA compliance and realized savings, each over its own trials."""
-    cfg, con, prices, billing = _setup(config, db)
+    _, con, prices, billing = _setup(config, db)
     if job:
         _runs(con, job)  # a job the history doesn't hold is an error
     rows = store.predictions(con, job)

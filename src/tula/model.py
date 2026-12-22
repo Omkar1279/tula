@@ -8,8 +8,9 @@ machine types, one per-core speed factor comes from the hardware job. Every term
 """
 import math
 import tomllib
+from collections.abc import Callable
 from importlib.resources import files
-from typing import Callable, NamedTuple
+from typing import NamedTuple
 
 import numpy as np
 from msgspec.structs import replace
@@ -41,9 +42,9 @@ def tasks(s: Stage, old: Config, new: Config, shuffle_partitions: int = DEFAULTS
     AQE merges shuffle partitions up to a target size, and other stages keep their count. The target is the advisory
     size, or with parallelismFirst (Spark's default) max(min(advisory, bytes / slots), 1 MB): a partition per core."""
     k = s.tasks_done
-    split, target = (new.input_split_bytes, slots(new)) == (old.input_split_bytes, slots(old)), \
-        (new.shuffle_partition_bytes, slots(new)) == (old.shuffle_partition_bytes, slots(old))
-    if new == old or s.input_bytes and split or not s.input_bytes and target:  # what Spark's rules read is unchanged
+    same_split = (new.input_split_bytes, slots(new)) == (old.input_split_bytes, slots(old))
+    same_target = (new.shuffle_partition_bytes, slots(new)) == (old.shuffle_partition_bytes, slots(old))
+    if new == old or s.input_bytes and same_split or not s.input_bytes and same_target:  # what Spark's rules read is unchanged
         return k
     if s.input_bytes:  # bytes the splits covered: k full splits if split-bound, else k open costs; never under bytes read
         total = max(s.input_bytes, k * old.input_split_bytes if k > slots(old) else k * open_cost_bytes)
@@ -97,7 +98,8 @@ def stage_time(s: Stage, old: Config, new: Config, delta_wave: float, m: Move, *
 
 def runtime(p: WorkloadProfile, new: Config, delta_wave: float, m: Move) -> float:
     """Model runtime of p's job under `new`, before the job bias. Stages are summed in order (docs/model.md §2)."""
-    return p.uncovered_s + sum(stage_time(s, p.config, new, delta_wave, m, **_spark(p)) for s in p.stages)
+    spark = _spark(p)
+    return p.uncovered_s + sum(stage_time(s, p.config, new, delta_wave, m, **spark) for s in p.stages)
 
 
 def predict(p: WorkloadProfile, new: Config, delta_wave: float, m: Move) -> float:
@@ -139,10 +141,10 @@ def backtest(profiles: list[WorkloadProfile], instances: dict | None = None, mac
     rows = []
     for job in sorted({p.job for p in runs}):
         delta, gamma = fit([p for p in runs if p.job != job])
-        same = [p for p in runs if p.job == job]
+        mine = [p for p in runs if p.job == job]
         rows += [(job, change(a.config, b.config), a, b, predict(a, b.config, delta, transfer(
                      a.config.instance_type, b.config.instance_type, gamma, instances, machines)), b.runtime_s)
-                 for a in same for b in same if a is not b]
+                 for a in mine for b in mine if a is not b]
     return rows
 
 
@@ -208,8 +210,10 @@ def break_even(baseline: float, c: Config, prices: dict, b: Billing = Billing())
     basis it is rate(current) / rate(c), whatever the runtime model says."""
     overhead, minimum = billed_terms(b, prices)
     r = rate(c, prices, b.master)
-    affordable = None if r is None else baseline / r  # billed seconds per node the baseline pays for at c's rate
-    return None if affordable is None or affordable <= max(overhead, minimum) else affordable - overhead
+    if r is None:
+        return None
+    affordable = baseline / r  # billed seconds per node the baseline pays for at c's rate
+    return None if affordable <= max(overhead, minimum) else affordable - overhead
 
 
 def move(c: Config, machine: str, machines: dict) -> Config:
@@ -448,7 +452,7 @@ def decide(runs: list[WorkloadProfile], allowed: list[int], sla: float | None, p
                         "", [], {})
     if margin is not None and margin < 0:
         raise ValueError(f"margin {margin} is negative")
-    analytic, source = forecast is None and estimator == "two-number", "a supplied forecast" if forecast else ""
+    supplied, analytic = forecast is not None, forecast is None and estimator == "two-number"
     if analytic:
         try:
             for p in runs:
@@ -462,13 +466,15 @@ def decide(runs: list[WorkloadProfile], allowed: list[int], sla: float | None, p
         raise ValueError(f"unknown estimator {estimator!r}: two-number or stage")
     factor = math.exp(constants["p95_log_residual"][cls]) if margin is None else 1 + margin
     q = conformal(own)
-    evidence = (f"level B: the range end, with the grid margin +{factor - 1:.1%} for {cls} jobs on the SLA check "
-                f"(empirical, fitted in-sample on one Dataproc grid)" if margin is None else
-                f"level B: the range end, with a stated margin +{margin:.1%} on the SLA check") + \
-        f"; cost at the {'guarded runtime' if guard_cost else 'range end'}; " \
-        f"guarded runtime is not a calibrated p95; {source or ('two-number estimate' if analytic else 'stage forecast')}; billing " \
-        f"{billing.basis}" + ("" if q is None else f"; the job's own {len(own)} scores would give level C at "
-                              f"+{math.exp(q) - 1:.1%}, unused until they are filtered by model version")
+    evidence = [(f"level B: the range end, with the grid margin +{factor - 1:.1%} for {cls} jobs on the SLA check "
+                 "(empirical, fitted in-sample on one Dataproc grid)") if margin is None else
+                f"level B: the range end, with a stated margin +{margin:.1%} on the SLA check",
+                f"cost at the {'guarded runtime' if guard_cost else 'range end'}", "guarded runtime is not a calibrated p95",
+                "a supplied forecast" if supplied else "two-number estimate" if analytic else "stage forecast",
+                f"billing {billing.basis}"]
+    if q is not None:
+        evidence.append(f"the job's own {len(own)} scores would give level C at +{math.exp(q) - 1:.1%}, unused until "
+                        "they are filtered by model version")
     baseline, now = current_cost(runs, prices, billing), float(np.median([p.runtime_s for p in runs]))
     vcpu, least, rows = prices["machines"][c.instance_type]["vcpu"], max(1, prices["min_workers"]), []
     for w in sorted({*allowed, c.workers}, reverse=True):
@@ -502,19 +508,18 @@ def decide(runs: list[WorkloadProfile], allowed: list[int], sla: float | None, p
     analysis = {"baseline_cost": baseline, "runtime_s": now, "optimum": best and best["workers"], "margin": factor - 1,
                 "n_sla": min((r["workers"] for r in meets), default=None) if sla is not None else None}
     if analytic:
-        s, (ovh, least_s) = c.executors_per_node * c.cores_per_executor, billed_terms(billing, prices)
+        s, (ovh, minimum) = c.executors_per_node * c.cores_per_executor, billed_terms(billing, prices)
         A = float(np.median([_work(p)[0] / s for p in runs]))
         B = float(np.median([p.runtime_s - _work(p)[0] / (s * c.workers) for p in runs]))
         masters = rate(replace(c, workers=0), prices, billing.master)
         r = masters / (rate(replace(c, workers=1), prices, billing.master) - masters)
         n_econ, trend = economic_optimum(A, B + ovh, r)
-        billed_econ, billed_trend = economic_optimum(A, B + ovh, r, least_s)
+        billed_econ, billed_trend = economic_optimum(A, B + ovh, r, minimum)
         analysis.update(fixed_s=B, work_s=A, price_ratio=r, n_econ=n_econ, economic_shape=trend,
                         floor_s=float(np.median([floor(p) for p in runs])),
                         n_econ_billed=billed_econ, billed_economic_shape=billed_trend,
-                        minimum_binds=any(x["point"] is not None and
-                                                                        x["point"] + ovh < least_s for x in rows))
-    decision = lambda verdict, workers, why: Decision(verdict, workers, why, evidence, rows, analysis)
+                        minimum_binds=any(x["point"] is not None and x["point"] + ovh < minimum for x in rows))
+    decision = lambda verdict, workers, why: Decision(verdict, workers, why, "; ".join(evidence), rows, analysis)
     if sla is None:
         return decision("estimate only", c.workers, f"no runtime limit (SLA): the cheapest allowed count is "
                         f"{analysis['optimum']} workers at the point estimate; give a limit for a trial")
@@ -542,11 +547,11 @@ def fit_instances(profiles: list[WorkloadProfile], reference: str) -> dict[str, 
     mean = {k: np.exp(np.log(np.array(v)).mean(axis=0)) for k, v in times.items()}  # per stage, over repeats
     full = {t: mean[t, max(n for u, n in mean if u == t)] for t, _ in mean}
     out = {}
-    for t in full:
+    for t, at_full in full.items():
         busy = sorted(n for u, n in mean if u == t)
-        x = np.array([math.log(n / busy[0]) for n in busy[1:] for _ in full[t]])
+        x = np.array([math.log(n / busy[0]) for n in busy[1:] for _ in at_full])
         y = np.concatenate([np.log(mean[t, n] / mean[t, busy[0]]) for n in busy[1:]]) if len(busy) > 1 else np.array([])
-        out[t] = {"speed": round(float(np.exp(np.log(full[reference] / full[t]).mean())), 3)}
+        out[t] = {"speed": round(float(np.exp(np.log(full[reference] / at_full).mean())), 3)}
         if len(x):
             out[t]["gamma"] = round(float(x @ y / (x @ x)), 2)
     return out

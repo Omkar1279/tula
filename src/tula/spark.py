@@ -6,9 +6,9 @@ can run to megabytes, are skipped by their first bytes without being decoded: Sp
 import io
 import re
 from array import array
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Union
+from typing import get_args
 
 import msgspec
 import numpy as np
@@ -125,9 +125,9 @@ class TaskEnd(_Event, tag="SparkListenerTaskEnd"):
     Task_Metrics: Metrics | None = None
 
 
-_EVENTS = (LogStart, AppStart, AppEnd, Environment, ExecutorAdded, ExecutorRemoved, StageSubmitted, StageCompleted, TaskEnd)
-_decode = msgspec.json.Decoder(Union[_EVENTS]).decode
-_WANTED = tuple(b'{"Event":"%s"' % e.__struct_config__.tag.encode() for e in _EVENTS)
+_EVENTS = LogStart | AppStart | AppEnd | Environment | ExecutorAdded | ExecutorRemoved | StageSubmitted | StageCompleted | TaskEnd
+_decode = msgspec.json.Decoder(_EVENTS).decode
+_WANTED = tuple(b'{"Event":"%s"' % e.__struct_config__.tag.encode() for e in get_args(_EVENTS))
 # One row per successful task: run time, the Stage fields that are sums over tasks, then peak memory.
 _SUMS = ("cpu_s", "fetch_wait_s", "gc_s", "input_bytes", "shuffle_read_bytes", "shuffle_write_bytes",
          "output_bytes", "spill_memory_bytes", "spill_disk_bytes")
@@ -198,9 +198,9 @@ def collect(files: list[Path], instance_type: str | None = None) -> WorkloadProf
             continue
         match ev:
             case TaskEnd() if ev.Task_End_Reason.Reason == "Success" and ev.Task_Metrics:
-                bad_times += ev.Task_Info.Finish_Time < ev.Task_Info.Launch_Time
-                records += ev.Task_Metrics.Input_Metrics.Records_Read
                 i = ev.Task_Info
+                bad_times += i.Finish_Time < i.Launch_Time
+                records += ev.Task_Metrics.Input_Metrics.Records_Read
                 buffers.setdefault((ev.Stage_ID, ev.Stage_Attempt_ID), array("d")).extend(
                     _row(ev.Task_Metrics) + (i.Launch_Time, ids.setdefault(i.Executor_ID, len(ids))))
             case StageSubmitted():
@@ -241,8 +241,8 @@ def collect(files: list[Path], instance_type: str | None = None) -> WorkloadProf
         (done < planned, f"{planned - done} of {planned} tasks missing: events dropped from the listener queue?"),
         (bad_times, f"{bad_times} task or stage end time(s) before the start time"),
         (undecodable, f"{undecodable} event(s) could not be decoded"),
-        (records and 0 < input_bytes / records < MIN_BYTES_PER_RECORD, f"input bytes look under-reported ({input_bytes / max(records, 1):.2f} bytes "
-         "per record read): shuffle ratio, workload class and work per GB are unreliable"),
+        (records and 0 < input_bytes / records < MIN_BYTES_PER_RECORD, (f"input bytes look under-reported ({input_bytes / max(records, 1):.2f} "
+         "bytes per record read): shuffle ratio, workload class and work per GB are unreliable")),
     ]:
         if failed:
             problems.append(message)
@@ -251,7 +251,7 @@ def collect(files: list[Path], instance_type: str | None = None) -> WorkloadProf
     flag = lambda key, default: props.get(key, default).lower() == "true"
     return WorkloadProfile(
         job=app.App_Name, app_id=app.App_ID, engine_version=version,
-        started_at=datetime.fromtimestamp(app.Timestamp / 1e3, timezone.utc).isoformat(timespec="seconds"),
+        started_at=datetime.fromtimestamp(app.Timestamp / 1e3, UTC).isoformat(timespec="seconds"),
         runtime_s=(last - app.Timestamp) / 1e3,
         completeness=(done / planned if planned else 1.0) if end else 0.0,
         uncovered_s=_uncovered(app.Timestamp, last, intervals), problems=problems,
