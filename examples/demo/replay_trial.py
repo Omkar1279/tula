@@ -1,9 +1,10 @@
 """Demo step 4: replay the recorded 4-worker run as a trial that starts now.
 
-Tula scores a prediction only with a run that started after the prediction was made (docs/model.md §5), and the
-recorded run started on 18 Dec 2026. This copies logs/trial/ into work/trial/ with one constant added to every absolute
-time in it, so the application starts at the next whole second. Durations, the gaps between events and the order of
-lines are unchanged, and so is everything else in the log. Nothing else is read or written; the history isn't touched.
+Tula scores a prediction only with a run that started after the prediction was made
+(docs/model.md#checking-a-prediction), and the recorded run started on 18 Dec 2026. This copies logs/trial/ into
+work/trial/ with one constant added to every absolute time in it, so the application starts at the next whole second.
+Durations, the gaps between events and the order of lines are unchanged, and so is everything else in the log. Nothing
+else is read or written; the history isn't touched.
 
     uv run python replay_trial.py      (from examples/demo, after tula recommend has stored its prediction)
 """

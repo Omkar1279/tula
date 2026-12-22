@@ -159,7 +159,7 @@ def trial(db: sqlite3.Connection, p: WorkloadProfile) -> tuple | None:
 def add_run(db: sqlite3.Connection, p: WorkloadProfile, cost: float | None = None) -> bool:
     """Store a run and score the prediction it is a trial of (`trial`) when it is that prediction's first run to start,
     whatever order the logs arrive in. An incomplete run is a failed trial: it closes the prediction as 'failed' with
-    its problems, so a later successful retry can't erase the failure (docs/model.md §5). Returns False when the run
+    its problems, so a later successful retry can't erase the failure (docs/limitations.md). Returns False when the run
     was already stored, so ingesting twice changes nothing."""
     with db:
         cur = db.execute(
@@ -277,7 +277,7 @@ def runs(db: sqlite3.Connection, ids: list[str] | None = None) -> list[WorkloadP
 
 def residuals(db: sqlite3.Connection, job: str) -> list[float]:
     """log(actual / predicted p50) of the job's scores where conditions held, one per scoring run: the stage
-    estimator's only, which every prediction stored without an estimator's name came from (docs/model.md §7)."""
+    estimator's only, which every prediction stored without an estimator's name came from."""
     rows = db.execute(
         "SELECT scored_app_id, runtime_p50_s, actual_runtime_s FROM predictions WHERE job = ? AND "
         "status = 'scored' AND conditions = '[]' AND "

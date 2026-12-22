@@ -1,6 +1,7 @@
-"""The worker-count decision (docs/model.md §3-§5): its boundaries, one decision path for the CLI, the library and the
-benchmark replays (the replay analysis), the calibration rank, trial accounting, and the n2 grid's measured forecast gap
-toward fewer workers, which crosses clusters (the cross-cluster worker-count comparison)."""
+"""The worker-count decision (docs/model.md#cost-and-break-even, docs/model.md#checking-a-prediction): its boundaries,
+one decision path for the CLI, the library and the benchmark replays (the replay analysis), the calibration rank, trial
+accounting, and the n2 grid's measured forecast gap toward fewer workers, which crosses clusters (the cross-cluster
+worker-count comparison)."""
 
 import json, math, random, re
 from fractions import Fraction
@@ -61,7 +62,7 @@ def fixed(p50_minutes: dict, bound=SHUFFLE_BOUND, seen=None):
 
 
 def test_boundary_fixture_95_minutes_keeps_four_and_93_tests_two():
-    """docs/model.md §4: 4 workers + a master at 70 min against 2 + a master forecast at 95 or 93 min, 120 min SLA."""
+    """4 workers + a master at 70 min against 2 + a master forecast at 95 or 93 min, 120 min SLA."""
     assert 4 * 70 + 70 == 350 and 2 * 95 + 95 == 285  # node-minutes, the master priced like a worker
     assert abs(1 - model.cost(two, 95 * MINUTE, prices) / model.cost(four, 70 * MINUTE, prices) - 0.186) < 1e-3
     assert abs(95 * math.exp(SHUFFLE_BOUND) - 121.86) < 0.01 and abs(93 * math.exp(SHUFFLE_BOUND) - 119.30) < 0.01
@@ -296,7 +297,7 @@ def test_the_cli_shows_and_stores_the_library_decision_from_the_first_runs(tmp_p
 
 def test_a_scored_trial_of_the_two_number_estimate_stays_out_of_the_stage_estimators_scores(tmp_path):
     """Stored predictions name their estimator, and the scores behind `tula predict`'s bound and the level C line are
-    the stage estimator's alone, as before step 4 (docs/model.md §7)."""
+    the stage estimator's alone, as before step 4."""
     db, _, _ = history(tmp_path, 100, scores=2)
     src = model.basis(store.runs(db), "grid_shuffle")
     assert [
@@ -475,8 +476,8 @@ def test_a_failed_trial_is_not_erased_by_a_later_success(tmp_path):
 
 
 def test_a_failed_trial_holds_when_its_retry_is_ingested_first(tmp_path):
-    """The trial is the first run to start after the prediction, whatever order the logs arrive in (docs/model.md
-    §5)."""
+    """The trial is the first run to start after the prediction, whatever order the logs arrive in
+    (docs/model.md#checking-a-prediction)."""
     db = store.connect(tmp_path / "tula.db")
     store.add_run(db, replace(p, app_id="basis", config=four, started_at="2000-01-01T00:00:00+00:00"))
     pid = store.add_prediction(db, p.job, "recommend", two, ["basis"], 1e9, 60.0, 80.0, 0.02, 0.03, {})
@@ -604,10 +605,10 @@ def timeline(schedule):
 
 
 def test_each_run_checks_the_latest_prediction_made_before_it_started_whatever_the_ingest_order():
-    """docs/model.md §5 on one job: a repeated recommendation before the trial (b), during it and before its log is
-    ingested (a, r1), a tie on the start second (r1b), a crash and its retry (c, r2, r3), another count (d), newer
-    predictions after a failure, made in the same second with different SLAs (e, f: the later stored is the trial's),
-    runs that start exactly when a prediction is made (r0, r5), and duplicate imports.
+    """docs/model.md#checking-a-prediction on one job: a repeated recommendation before the trial (b), during it and
+    before its log is ingested (a, r1), a tie on the start second (r1b), a crash and its retry (c, r2, r3), another
+    count (d), newer predictions after a failure, made in the same second with different SLAs (e, f: the later stored is
+    the trial's), runs that start exactly when a prediction is made (r0, r5), and duplicate imports.
     Logs ingested in any order after the predictions, or as they arrive between them, give the same scores, and no
     forecast changes."""
     made, ran = [("made", k) for k in sorted(MADE, key=lambda k: MADE[k][0])], [("ran", r[0]) for r in RAN]

@@ -25,7 +25,7 @@ class Config(msgspec.Struct, frozen=True, kw_only=True):
 # A skewed partition, by Spark AQE's defaults (spark.sql.adaptive.skewJoin.skewedPartitionFactor and
 # skewedPartitionThresholdInBytes); Tula uses them to name a workload class, so they don't follow a run's settings.
 SKEW_FACTOR, SKEW_MIN_BYTES = 5.0, 256 * 2**20
-SHUFFLE_HEAVY = 0.1  # shuffle bytes per input byte from which a job is shuffle-heavy (docs/model.md §2)
+SHUFFLE_HEAVY = 0.1  # shuffle bytes per input byte from which a job is shuffle-heavy
 
 
 class Stage(msgspec.Struct, kw_only=True):
@@ -71,7 +71,7 @@ class WorkloadProfile(msgspec.Struct, kw_only=True):
     extensions: dict
 
     def shape(self, skew_factor=SKEW_FACTOR, skew_min_bytes=SKEW_MIN_BYTES, shuffle_ratio=SHUFFLE_HEAVY) -> dict:
-        """Workload shape and class (docs/model.md §2). The thresholds are starting values to revisit on real logs.
+        """Workload shape and class. The thresholds are starting values to revisit on real logs.
 
         Skewed: a shuffle stage whose largest partition is over `skew_factor` x its median and over
         `skew_min_bytes`, Spark AQE's defaults for a skewed join partition. Otherwise shuffle-heavy when the
@@ -111,7 +111,7 @@ class Settings(msgspec.Struct, kw_only=True, forbid_unknown_fields=True):
     # counts recommend may test; empty: all from the price file's minimum
     workers: list[int] = msgspec.field(default_factory=list)
     instance_type: str | None = None  # the machine type of jobs without their own; `ingest --instance-type` wins
-    # How runs are billed (docs/model.md §4): 'window' (the application's share of a cluster that runs anyway),
+    # How runs are billed (docs/configuration.md): 'window' (the application's share of a cluster that runs anyway),
     # 'lifecycle' (a cluster per run, which needs cluster_overhead_s: provisioning, startup and teardown, measured or
     # stated, never estimated) or 'window+min' (the interim default: the window with the price file's minimum).
     billing: str = "window+min"
