@@ -14,3 +14,15 @@ dist/
 .env.*
 .DS_Store
 examples/demo/work/
+
+# Private research and development
+# Kept in this checkout beside the code, never published. Public benchmark results stay tracked in
+# benchmarks/results/; private benchmark scripts, their results and raw event logs live in benchmarks/private/.
+/research/
+/archive/
+/docs/proposal.md
+/docs/todo.md
+/docs/model-internal.md
+/benchmarks/private/
+/CLAUDE.local.md
+/.claude/settings.local.json
