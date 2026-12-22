@@ -161,6 +161,17 @@ def test_a_restarted_driver_is_a_run_of_its_own(tmp_path):
     assert [p.app_id for p in model.basis(store.runs(db), plain.job)] == [second.app_id]
 
 
+def test_a_databricks_log_is_refused_by_name(tmp_path):
+    """Its log has no application-end event, which read as a crash, and its version is in an event of its own."""
+
+    def change(events):
+        events[0] = {"Event": "DBCEventLoggingListenerMetadata", "Spark Version": "3.5.0", "Rollover Number": 1}
+        events.pop()
+
+    with pytest.raises(ValueError, match="Databricks log, which Tula doesn't support yet"):
+        spark.collect([edited(tmp_path, change)])
+
+
 def test_a_retried_stage_is_complete(tmp_path):
     """A fetch failure fails attempt 0 of the join stage; attempt 1 reruns only the tasks it lost."""
     events = [json.loads(line) for line in log_file("fixture_shuffle").read_bytes().splitlines()]
