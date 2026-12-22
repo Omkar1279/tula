@@ -141,6 +141,26 @@ def test_an_aborted_trial_is_a_failed_trial(tmp_path):
     assert db.execute("SELECT status, actual_runtime_s FROM predictions").fetchall() == [("failed", None)]
 
 
+def test_a_restarted_driver_is_a_run_of_its_own(tmp_path):
+    """YARN restarts a crashed driver under the same application id. The first attempt keeps the plain id, so a log
+    ingested before attempts were told apart is still recognised."""
+
+    def attempt(n, crashed=False):
+        def change(events):
+            start = next(e for e in events if e["Event"] == "SparkListenerApplicationStart")
+            start["App Attempt ID"] = str(n)
+            if crashed:
+                events.pop()
+
+        return spark.collect([edited(tmp_path, change)])
+
+    plain, first, second = spark.collect([log_file("fixture_shuffle")]), attempt(1, crashed=True), attempt(2)
+    assert first.app_id == plain.app_id and second.app_id == f"{plain.app_id}_2"
+    db = store.connect(tmp_path / "tula.db")
+    assert store.add_run(db, first) and store.add_run(db, second) and not store.add_run(db, second)
+    assert [p.app_id for p in model.basis(store.runs(db), plain.job)] == [second.app_id]
+
+
 def test_a_retried_stage_is_complete(tmp_path):
     """A fetch failure fails attempt 0 of the join stage; attempt 1 reruns only the tasks it lost."""
     events = [json.loads(line) for line in log_file("fixture_shuffle").read_bytes().splitlines()]
