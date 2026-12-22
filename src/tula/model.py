@@ -324,15 +324,17 @@ def fits_memory(p: WorkloadProfile, new: Config, headroom: float = MEMORY_HEADRO
 
 
 _dynamic = lambda p: p.extensions.get("spark", {}).get("dynamic_allocation", False)
+_gpu = lambda p: p.extensions.get("spark", {}).get("gpu", False)
 
 
 def basis(profiles: list[WorkloadProfile], job: str) -> list[WorkloadProfile]:
-    """The job's complete runs at its latest config: every prediction for the job starts from these. Runs with fixed
-    executors come first: dynamic allocation starts executors as work arrives, which made a run 18% slower on
+    """The job's complete runs at its latest config: every prediction for the job starts from these. CPU runs come
+    first, since a GPU run can't be forecast. So do runs with fixed executors: dynamic allocation starts executors as work arrives, which made a run 18% slower on
     Dataproc in the saved benchmark grid."""
     runs = [p for p in profiles if p.job == job and p.completeness >= MIN_COMPLETENESS]
     if not runs:
         raise ValueError(f"no complete run of {job!r}; ingest its event logs first")
+    runs = [p for p in runs if not _gpu(p)] or runs
     runs = [p for p in runs if not _dynamic(p)] or runs
     latest = max(runs, key=lambda p: p.started_at).config
     return [p for p in runs if p.config == latest]
@@ -351,6 +353,7 @@ def conditions(basis_runs: list[WorkloadProfile], run: WorkloadProfile) -> list[
         "workload class": shape["class"] != basis_runs[0].shape()["class"],
         "shuffle per input byte": abs(shape["shuffle_ratio"] - ratio) > tolerance,
         "dynamic allocation": _dynamic(run) != _dynamic(basis_runs[0]),
+        "GPU": _gpu(run) != _gpu(basis_runs[0]),
     }
     return [k for k, v in changed.items() if v]
 
@@ -420,7 +423,7 @@ def two_number(p: WorkloadProfile, workers: int) -> Range:
     leaves F out) and work for the other end (W + F); the range is the two, zero wide at N₀, and for N < N₀ the point
     is its low end. Not modelled: cluster speed, task counts that follow the slots (parallelismFirst), and stages whose
     longest task outgrows the packed work as N rises. ValueError for a run outside the model: an incomplete log,
-    dynamic allocation, no task slots, or more task time than the slots hold (B′ = T₀ − (W + F)/(s N₀) < 0)."""
+    dynamic allocation, a GPU, no task slots, or more task time than the slots hold (B′ = T₀ − (W + F)/(s N₀) < 0)."""
     c, s = p.config, p.config.executors_per_node * p.config.cores_per_executor
     if workers < 1:
         raise ValueError(f"{workers} workers: the estimate needs at least one")
@@ -430,6 +433,8 @@ def two_number(p: WorkloadProfile, workers: int) -> Range:
         )
     if _dynamic(p):
         raise ValueError("dynamic allocation: the run's task slots changed while it ran")
+    if _gpu(p):
+        raise ValueError("a GPU run (the RAPIDS plugin): the runtime model and the prices are for CPU work")
     if s < 1 or c.workers < 1:
         raise ValueError("the run's executor layout has no task slots")
     work, every = _work(p)  # task-seconds, without and with the warm-up

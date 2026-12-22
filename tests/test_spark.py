@@ -141,6 +141,14 @@ def test_an_aborted_trial_is_a_failed_trial(tmp_path):
     assert db.execute("SELECT status, actual_runtime_s FROM predictions").fetchall() == [("failed", None)]
 
 
+def test_a_gpu_run_neither_blocks_nor_checks_a_cpu_job():
+    cpu = replace(spark.collect([log_file("fixture_shuffle")]), started_at="2026-01-01T00:00:00+00:00")
+    extensions = {"spark": cpu.extensions["spark"] | {"gpu": True}}
+    gpu = replace(cpu, app_id="gpu", started_at="2026-01-02T00:00:00+00:00", extensions=extensions)
+    assert model.basis([cpu, gpu], cpu.job) == [cpu] and model.basis([gpu], cpu.job) == [gpu]
+    assert model.conditions([cpu], gpu) == ["GPU"] and model.conditions([gpu], gpu) == []
+
+
 def test_a_restarted_driver_is_a_run_of_its_own(tmp_path):
     """YARN restarts a crashed driver under the same application id. The first attempt keeps the plain id, so a log
     ingested before attempts were told apart is still recognised."""
@@ -170,6 +178,32 @@ def test_a_databricks_log_is_refused_by_name(tmp_path):
 
     with pytest.raises(ValueError, match="Databricks log, which Tula doesn't support yet"):
         spark.collect([edited(tmp_path, change)])
+
+
+@pytest.mark.parametrize(
+    "setting, gpu",
+    [
+        ({}, True),
+        ({"spark.rapids.sql.enabled": "true"}, True),
+        ({"spark.rapids.sql.enabled": "false"}, False),
+        ({"spark.rapids.sql.mode": "explainOnly"}, False),
+    ],
+)
+def test_a_gpu_run_gets_no_worker_count(tmp_path, setting, gpu):
+    """The RAPIDS plugin moves work to a GPU, which neither the runtime model nor the prices cover. Its explain-only
+    mode runs on the CPU."""
+
+    def change(events):
+        props = next(e for e in events if e["Event"] == "SparkListenerEnvironmentUpdate")["Spark Properties"]
+        props["spark.plugins"] = "com.example.Other,com.nvidia.spark.SQLPlugin"
+        props.update(setting)
+
+    p = spark.collect([edited(tmp_path, change)])
+    if not gpu:
+        assert model.two_number(p, p.config.workers).point == p.runtime_s
+        return
+    with pytest.raises(ValueError, match="GPU"):
+        model.two_number(p, p.config.workers)
 
 
 def test_a_retried_stage_is_complete(tmp_path):
