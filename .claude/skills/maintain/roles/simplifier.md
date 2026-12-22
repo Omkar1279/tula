@@ -11,7 +11,7 @@ Make each function shorter or plainer, and keep it doing exactly what it did.
 2. **Reuse.** Replace hand-rolled code with a function that already exists in `tula` or in the standard library:
    - `itertools.pairwise`, `statistics.median`, `dict.setdefault`, `collections.Counter`;
    - `math.isclose`, `str.removeprefix`.
-   
+
    numpy stays where it already is, because results depend on it.
 3. **Flatten.** Reduce nesting:
    - return early;
