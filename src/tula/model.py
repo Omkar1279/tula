@@ -1,10 +1,11 @@
-"""Runtime model (docs/model.md §2 and §7): a job's runtime under another Config, predicted from one measured run.
+"""Runtime model: a job's runtime under another Config, predicted from one measured run.
 
-Stage time is perfect packing or the slowest task, whichever is longer, plus an overhead per wave of tasks.
-Tasks slow down as more of them run at once on a node: task time grows as (tasks at once) ** gamma, one number
-per instance type fitted on its benchmark runs. The local grid found 0.55 on an Apple M5 for CPU, memory and I/O
-alike: memory stalls count as CPU time, so splitting task time into CPU and I/O didn't explain it. Across
-machine types, one per-core speed factor comes from the hardware job. Every term is explained in docs/model.md.
+Stage time is perfect packing or the slowest task, whichever is longer, plus an overhead per wave of tasks. Tasks slow
+down as more of them run at once on a node: task time grows as (tasks at once) ** gamma, one number per instance type
+fitted on its benchmark runs. The local grid found 0.55 on an Apple M5 for CPU, memory and I/O alike: memory stalls
+count as CPU time, so splitting task time into CPU and I/O didn't explain it. Across machine types, one per-core speed
+factor comes from the hardware job. That is the stage estimator; `tula recommend` uses two_number()
+(docs/model.md#runtime-estimate).
 """
 
 import math
@@ -22,8 +23,8 @@ from .spark import DEFAULTS, MIN_OVERHEAD, RESERVED_MEMORY
 MB = 2**20
 # Policy and model choices; data that varies by cloud or platform lives in
 # the price and instance files, and Spark's settings come from each run's log.
-MIN_COMPLETENESS = 0.99  # runs less complete are stored but never a basis (docs/model.md §2)
-MEMORY_HEADROOM = 0.8  # share of a task's execution memory a grown task may use (docs/model.md §2)
+MIN_COMPLETENESS = 0.99  # runs less complete are stored but never a basis (docs/model.md#runtime-estimate)
+MEMORY_HEADROOM = 0.8  # share of a task's execution memory a grown task may use
 # A hot partition's lone task: compare machine types at half load, one task per physical core (the calibration data).
 LONE_LOAD = 0.5
 SEARCH_GROWTH = 4  # with no vCPU quota set, search up to 4x the current cluster
@@ -121,7 +122,7 @@ def stage_time(s: Stage, old: Config, new: Config, delta_wave: float, m: Move, *
 
 
 def runtime(p: WorkloadProfile, new: Config, delta_wave: float, m: Move) -> float:
-    """Model runtime of p's job under `new`, before the job bias. Stages are summed in order (docs/model.md §2)."""
+    """Model runtime of p's job under `new`, before the job bias. Stages are summed in order."""
     spark = _spark(p)
     return p.uncovered_s + sum(stage_time(s, p.config, new, delta_wave, m, **spark) for s in p.stages)
 
@@ -192,8 +193,9 @@ def data(name: str) -> dict:
 
 
 class Billing(NamedTuple):
-    """How a run's cluster is billed (docs/model.md §4). None of it is in an event log. Every node is billed for
-    max(runtime + overhead_s, minimum) seconds, continuously, with the price file's minimum except on the window basis.
+    """How a run's cluster is billed (docs/model.md#cost-and-break-even). None of it is in an event log. Every node is
+    billed for max(runtime + overhead_s, minimum) seconds, continuously, with the price file's minimum except on the
+    window basis.
     'window': the application's share of a cluster that runs anyway: no overhead, no minimum.
     'lifecycle': a cluster per run, billed from creation to deletion. overhead_s, the provisioning, startup and
       teardown time outside the application, is required: measured or stated by the caller, never estimated here.
@@ -298,11 +300,11 @@ def search_space(c: Config, prices: dict, types: list[str], max_vcpus: int | Non
 
 
 def fits_memory(p: WorkloadProfile, new: Config, headroom: float = MEMORY_HEADROOM) -> bool:
-    """Memory check (docs/model.md §2): bigger partitions mean more memory per task. Each stage's largest task memory,
-    grown with its bytes per task (a hot partition's doesn't shrink), must stay under `headroom` of the execution memory
-    a task gets, or under the share it used in the measured run: a lone task can borrow from idle cores, and that run
-    succeeded. A stage that spilled never gets bigger tasks. A shuffle stage with no task memory recorded (older Spark
-    builds) keeps its partition size and memory per task: there is nothing to check a change against."""
+    """Memory check: bigger partitions mean more memory per task. Each stage's largest task memory, grown with its bytes
+    per task (a hot partition's doesn't shrink), must stay under `headroom` of the execution memory a task gets, or
+    under the share it used in the measured run: a lone task can borrow from idle cores, and that run succeeded. A stage
+    that spilled never gets bigger tasks. A shuffle stage with no task memory recorded (older Spark builds) keeps its
+    partition size and memory per task: there is nothing to check a change against."""
     fraction = p.extensions.get("spark", {}).get("memory_fraction", DEFAULTS["memory_fraction"])  # the run's setting
     per_task = lambda c: (c.executor_memory_gib * 2**30 - RESERVED_MEMORY) * fraction / c.cores_per_executor
     for s in p.stages:
@@ -337,8 +339,8 @@ def basis(profiles: list[WorkloadProfile], job: str) -> list[WorkloadProfile]:
 
 
 def conditions(basis_runs: list[WorkloadProfile], run: WorkloadProfile) -> list[str]:
-    """What changed between a prediction's basis runs and the run that scores it (docs/model.md §5); empty when
-    conditions held. Only scores where they held feed the job's own p95 bound. Thresholds are starting values."""
+    """What changed between a prediction's basis runs and the run that scores it; empty when conditions held. Only
+    scores where they held feed the job's own p95 bound. Thresholds are starting values."""
     inputs, shape = [p.input_bytes for p in basis_runs], run.shape()
     ratio = float(np.median([p.shape()["shuffle_ratio"] for p in basis_runs]))
     low, high = CONDITIONS["input_low"] * min(inputs), CONDITIONS["input_high"] * max(inputs)
@@ -354,16 +356,16 @@ def conditions(basis_runs: list[WorkloadProfile], run: WorkloadProfile) -> list[
 
 
 def conformal(residuals: list[float], q: float = 0.95) -> float | None:
-    """Split-conformal bound on log(actual / predicted) residuals (docs/model.md §3): the ceil(q (n + 1))-th smallest,
-    counting from one. None when that rank is past the sample, below 19 residuals at q = 0.95: the sample has no
-    finite bound, and clipping the rank to the largest residual would claim more coverage than it gives."""
+    """Split-conformal bound on log(actual / predicted) residuals: the ceil(q (n + 1))-th smallest, counting from one.
+    None when that rank is past the sample, below 19 residuals at q = 0.95: the sample has no finite bound, and clipping
+    the rank to the largest residual would claim more coverage than it gives."""
     r, k = sorted(residuals), math.ceil(round(q * (len(residuals) + 1), 9))  # round: 0.95 x 40 must give rank 38
     return r[k - 1] if k <= len(r) else None
 
 
 def factors(instances: dict | None, machine: str, constants: dict) -> tuple[float, float, bool]:
     """Per-core speed and gamma for a machine type, and whether they were measured; unmeasured types are assumed
-    equal per core (docs/model.md §7) and get gamma from the constants."""
+    equal per core and get gamma from the constants."""
     instances = instances or {"machines": {}, "reference": ""}
     m = instances["machines"].get(machine)
     if m:
@@ -403,7 +405,7 @@ def _work(p: WorkloadProfile) -> tuple[float, float]:
 
 
 class Range(NamedTuple):
-    """A runtime forecast in seconds (docs/model.md §2): the point estimate and the warm-up range around it."""
+    """A runtime forecast in seconds (docs/model.md#runtime-estimate): the point estimate and its warm-up range."""
 
     point: float  # warm-up as fixed latency per first task
     low: float
@@ -442,10 +444,10 @@ def two_number(p: WorkloadProfile, workers: int) -> Range:
 
 
 def floor(p: WorkloadProfile) -> float:
-    """The chain floor in seconds (docs/model.md §2): driver time plus the longest chain of parent-linked completed
-    stages, each at its longest task. No worker count runs faster if those tasks don't shrink; stages with no dependency
-    between them may overlap, so their longest tasks don't add. Weak: the profile keeps completed stages only, so a
-    stage whose parents were skipped starts a new chain. Reported beside the forecast, never used to decide."""
+    """The chain floor in seconds: driver time plus the longest chain of parent-linked completed stages, each at its
+    longest task. No worker count runs faster if those tasks don't shrink; stages with no dependency between them may
+    overlap, so their longest tasks don't add. Weak: the profile keeps completed stages only, so a stage whose parents
+    were skipped starts a new chain. Reported beside the forecast, never used to decide."""
     done, memo = {s.id: s for s in p.stages if s.tasks_done}, {}
 
     def chain(i):
@@ -462,7 +464,7 @@ class Decision(NamedTuple):
     why: str
     evidence: str  # the runtime estimate, the trial policy with its margin, and the billing basis
     rows: list[dict]  # one per allowed count and the current one, most workers first
-    analysis: dict  # the mathematics without the trial policy (docs/model.md §4); empty for 'inspect only'
+    analysis: dict  # the mathematics without the trial policy (docs/model.md); empty for 'inspect only'
 
 
 def economic_optimum(A: float, D: float, r: float, minimum: float = 0) -> tuple[float | None, str]:
@@ -548,12 +550,12 @@ def decide(
     forecast: Callable[[Config], Range] | None = None,
     guard_cost: bool = False,
 ) -> Decision:
-    """The worker-count decision (docs/model.md §4), the one `tula recommend`, evaluate() and the benchmark replays
-    make. From the job's runs at its current config, every allowed count and the current one is forecast with only the
-    worker count changed: by two_number() (the median over the runs of each end of the range), by the stage estimator
-    kept for comparison (estimator='stage', a range of zero width), or by `forecast` in a what-if replay. Each is priced
-    on `billing` against C₀, the median cost of the runs, and gets its break-even runtime and both margins at the range
-    end.
+    """The worker-count decision (docs/model.md#cost-and-break-even), the one `tula recommend`, evaluate() and the
+    benchmark replays make. From the job's runs at its current config, every allowed count and the current one is
+    forecast with only the worker count changed: by two_number() (the median over the runs of each end of the range), by
+    the stage estimator kept for comparison (estimator='stage', a range of zero width), or by `forecast` in a what-if
+    replay. Each is priced on `billing` against C₀, the median cost of the runs, and gets its break-even runtime and
+    both margins at the range end.
 
     The trial policy is level B: cost compared at the range end, the SLA checked at the range end × (1 + margin), the
     "guarded" runtime. With no margin given it is the grid preset, e^q − 1 for the job's class from `constants`:

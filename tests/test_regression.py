@@ -1,5 +1,5 @@
-"""Regression guard (docs/model.md §7): the replay backtest on the committed local grid must not get worse for any job
-and kind of change. Raise a number here only after a deliberate model change, and say why in the commit."""
+"""Regression guard: the replay backtest on the committed local grid must not get worse for any job and kind of change.
+Raise a number here only after a deliberate model change, and say why in the commit."""
 
 import collections
 from pathlib import Path

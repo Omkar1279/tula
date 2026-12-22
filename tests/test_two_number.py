@@ -1,7 +1,7 @@
-"""The two-number runtime estimator, model.two_number (docs/model.md §2; the worker-count analysis §7.1 and §7.3): the
-source runtime, the worked example, the warm-up range, dimensions, boundaries, monotonicity, refusals, and its errors on
-the n2 grid against the existing estimator and inverse scaling. No fitted constant and no target run enter a
-forecast."""
+"""The two-number runtime estimator, model.two_number (docs/model.md#runtime-estimate; the worker-count analysis §7.1
+and §7.3): the source runtime, the worked example, the warm-up range, dimensions, boundaries, monotonicity, refusals,
+and its errors on the n2 grid against the existing estimator and inverse scaling. No fitted constant and no target run
+enter a forecast."""
 
 import inspect
 from itertools import pairwise

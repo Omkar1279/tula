@@ -192,8 +192,8 @@ def test_the_cli_shows_the_library_decision_on_every_basis(tmp_path, basis, marg
 
 
 def test_the_library_floor_reproduces_floor_txt():
-    """The chain floor (docs/model.md §2) from model.floor matches benchmarks/results/analytic/floor.txt: no grid run
-    finished below its own floor, the per-job medians of floor / runtime, and the shuffle example's 29.0 s."""
+    """The chain floor from model.floor matches benchmarks/results/analytic/floor.txt: no grid run finished below its
+    own floor, the per-job medians of floor / runtime, and the shuffle example's 29.0 s."""
     saved = (ROOT / "benchmarks/results/analytic/floor.txt").read_text()
     runs = [p for p in GRID if p.job.startswith("grid_") and p.completeness >= model.MIN_COMPLETENESS]
     assert (

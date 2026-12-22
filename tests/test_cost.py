@@ -1,7 +1,7 @@
-"""The cost engine (docs/model.md §4; the worker-count analysis §3.2, §3.6, §7.5 and §7.6): billing bases, their
-boundaries, the current and candidate cost, break-even runtime, savings and affordable slowdown, checked against the
-worker-count analysis's worked examples, the original worked example, exact arithmetic and floats. Runtimes here are
-inputs, never forecasts."""
+"""The cost engine (docs/model.md#cost-and-break-even; the worker-count analysis §3.2, §3.6, §7.5 and §7.6): billing
+bases, their boundaries, the current and candidate cost, break-even runtime, savings and affordable slowdown, checked
+against the worker-count analysis's worked examples, the original worked example, exact arithmetic and floats. Runtimes
+here are inputs, never forecasts."""
 
 from fractions import Fraction
 
@@ -62,7 +62,7 @@ def test_worked_example_lifecycle():
 
 
 def test_node_minute_example_and_the_regression_fixture():
-    """One unit per node-minute, a master priced like a worker; docs/model.md §4's 350 against 285."""
+    """One unit per node-minute, a master priced like a worker; 4 workers at 70 min cost 350 and 2 at 95 min 285."""
     unit = {**prices, "platform_fee_per_vcpu_hour": 0, "machines": {"u": {"vcpu": 1, "memory_gib": 1, "per_hour": 60}}}
     c, minutes = replace(six, instance_type="u"), lambda m: 60.0 * m
     now, forecast, trial = (

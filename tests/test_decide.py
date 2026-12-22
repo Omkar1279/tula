@@ -1,7 +1,7 @@
-"""The worker-count decision from the first log (docs/model.md §4; the worker-count analysis §3, §7.5, §7.8 and §9.2;
-the worker-count decision contract). The closed forms are checked in exact arithmetic, apart from model.cost.
-model.decide is checked against brute-force enumeration on the 81 grid runs, the worked example, its edge cases and
-inputs it can't use."""
+"""The worker-count decision from the first log (docs/model.md#cost-and-break-even; the worker-count analysis §3, §7.5,
+§7.8 and §9.2; the worker-count decision contract). The closed forms are checked in exact arithmetic, apart from
+model.cost. model.decide is checked against brute-force enumeration on the 81 grid runs, the worked example, its edge
+cases and inputs it can't use."""
 
 import math, random
 from fractions import Fraction as Q
