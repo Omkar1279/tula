@@ -23,9 +23,8 @@ def test_cost_counts_workers_master_and_platform_fee():
 
 def test_search_space_stays_within_the_quota():
     space = model.search_space(c, prices, [c.instance_type], 32, [32, 64, 128, 256])
-    assert {n.workers for n in space} == set(range(2, 8)) and len(
-        space
-    ) == 6 * 4  # Dataproc needs 2+; 7 + a master = 32 vCPUs
+    # Dataproc needs 2+; 7 + a master = 32 vCPUs
+    assert {n.workers for n in space} == set(range(2, 8)) and len(space) == 6 * 4
     unbounded = model.search_space(c, prices, [c.instance_type], None, [64])  # no quota: up to 4x the 3-node cluster
     assert max(n.workers for n in unbounded) == 4 * 3 - 1
     assert all(n.instance_type == c.instance_type and n.cores_per_executor == c.cores_per_executor for n in space)
@@ -79,12 +78,13 @@ def test_conditions_name_what_changed():
 def test_memory_check_rejects_tasks_that_outgrow_executor_memory():
     join = next(s for s in p.stages if s.shuffle_read_bytes)
     small = replace(c, executor_memory_gib=1.0)  # 1 GiB executor, 4 cores: about 110 MB of execution memory per task
+    # AQE honours the target
     heavy = replace(
         p,
         config=small,
         stages=[replace(join, peak_memory_max_bytes=50 * 2**20, spill_disk_bytes=0.0)],
         extensions={"spark": {"coalesce": True, "parallelism_first": False}},
-    )  # AQE honours the target
+    )
     assert model.fits_memory(heavy, small)  # same partitions: 50 MB fits
     bigger = replace(small, shuffle_partition_bytes=small.shuffle_partition_bytes * 8)
     assert not model.fits_memory(heavy, replace(bigger, shuffle_partition_bytes=heavy.stages[0].shuffle_read_bytes))
@@ -168,9 +168,8 @@ def test_memory_check_is_cautious_without_task_memory_and_with_a_hot_partition()
         peak_memory_max_bytes=300 * 2**20,
         spill_disk_bytes=0.0,
     )
-    big = replace(
-        c, executor_memory_gib=4.0, cores_per_executor=4, shuffle_partition_bytes=512 * 2**20
-    )  # 400 MB isn't hot
+    # 400 MB isn't hot
+    big = replace(c, executor_memory_gib=4.0, cores_per_executor=4, shuffle_partition_bytes=512 * 2**20)
     small = replace(big, executor_memory_gib=1.0, shuffle_partition_bytes=16 * 2**20)  # about 87 MB usable per task
     assert not model.fits_memory(replace(p, config=big, stages=[hot], extensions=merge), small)
     # A lone hot task that borrowed past its share from idle cores still fits the config it ran on.

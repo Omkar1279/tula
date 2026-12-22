@@ -19,9 +19,8 @@ from tula.schema import WorkloadProfile
 ROOT = Path(__file__).parents[1]
 EXPECTED, LOGS = ROOT / "tests/fixtures/expected", ROOT / "tests/fixtures/eventlogs"
 GRID = msgspec.json.decode((ROOT / "benchmarks/results/dataproc-grid-n2.json").read_bytes(), type=list[WorkloadProfile])
-SOURCE = next(
-    p for p in GRID if p.app_id == "application_1797605853235_0003"
-)  # the worker-count analysis §10's shuffle run
+# the worker-count analysis §10's shuffle run
+SOURCE = next(p for p in GRID if p.app_id == "application_1797605853235_0003")
 TRIAL = next(p for p in GRID if p.app_id == "application_1797602894442_0027")  # a 4-worker run of the same job
 ALLOWED, prices, constants = [2, 3, 4, 5, 6, 8, 12], model.data("prices/gcp-us-central1"), model.data("constants")
 BASES = {
@@ -102,9 +101,8 @@ def test_golden_cli_output_on_the_bundled_logs(tmp_path):
         ["recommend", "fixture_narrow"],
         ["recommend", "fixture_skewed", "--sla", "1m", "--explain"],
     ):
-        result = run(
-            app, [*args, "--db", db, "--config", str(tmp_path / "none.toml")]
-        )  # not the repository's tula.toml
+        # not the repository's tula.toml
+        result = run(app, [*args, "--db", db, "--config", str(tmp_path / "none.toml")])
         assert result.exit_code == 0, result.output
         text += (
             f"$ tula {' '.join(args[:1] + [a.replace(str(LOGS), 'tests/fixtures/eventlogs') for a in args[1:]])}\n"
@@ -324,6 +322,7 @@ def test_ingest_says_what_a_trial_verified(tmp_path, ingest):
     assert (
         "verified  1 trial scored, 0 failed" in run(app, ["recommend", "grid_shuffle", "--config", str(config)]).output
     )
+    # started first, after the prediction: the trial
     out = ingest(
         config,
         replace(
@@ -333,16 +332,14 @@ def test_ingest_says_what_a_trial_verified(tmp_path, ingest):
             completeness=0.5,
             problems=["no application-end event"],
         ),
-    )  # started first, after the prediction: the trial
+    )
     assert re.search(r"failed [0-9a-f]{8}: the 4-worker trial is incomplete \(no application-end event\)", out)
     out = run(app, ["accuracy", "grid_shuffle", "--config", str(config)]).output  # supersedes the '| failed' column
     assert re.search(r"\n  failed [0-9a-f]{8}: the 4-worker trial is incomplete", out)
     assert "2 trial predictions from tula recommend: 0 scored, 1 failed, 1 not yet checked" in out
     assert "  SLA compliance      0 of 1 checked trials met their SLA; 0 late, 1 failed" in out
-    assert [r[3] for r in store.predictions(db)] == [
-        "failed",
-        "open",
-    ]  # the second, from the 4-worker run, is another count
+    # the second, from the 4-worker run, is another count
+    assert [r[3] for r in store.predictions(db)] == ["failed", "open"]
 
 
 def test_recommending_again_during_a_trial_changes_neither_its_decision_nor_its_score(tmp_path, ingest):
@@ -481,13 +478,14 @@ def test_ingest_exit_codes(tmp_path):
     ingest_path = lambda path, *x: run(
         app, ["ingest", str(path), "--db", str(tmp_path / "t.db"), "--config", str(tmp_path / "none.toml"), *x]
     )
+    # no machine type for any log
     for path, words in [
         ("empty", "nothing ingested: no Spark event logs found"),
         ("bad", "aaa.zst: not a readable zstd archive"),
         ("bad", "nothing ingested: every input was skipped"),
         ("missing", "skipped " + str(tmp_path / "missing") + ": no such file or directory"),
         ("mixed", "set instance_type under [jobs.fixture_narrow]"),
-    ]:  # no machine type for any log
+    ]:
         result = ingest_path(tmp_path / path)
         assert result.exit_code == 1 and words in result.output and isinstance(result.exception, SystemExit), (
             result.output
@@ -527,6 +525,7 @@ def test_accuracy_keeps_forecast_coverage_sla_and_saving_apart(tmp_path, ingest)
     that tula predict stored before 0.1 is listed with its point and empirical bound and left out of all four. Priced on
     another basis, the trial claims no saving."""
     db, config = history(tmp_path, extra="\n[jobs.grid_shuffle]\nsla_s = 85\n")
+    # an old what-if
     store.add_prediction(
         db,
         "grid_shuffle",
@@ -539,7 +538,7 @@ def test_accuracy_keeps_forecast_coverage_sla_and_saving_apart(tmp_path, ingest)
         0.0157,
         0.0206,
         {"estimate": "stage"},
-    )  # an old what-if
+    )
     run(app, ["recommend", "grid_shuffle", "--config", str(config)])
     ingest(config, replace(TRIAL, started_at="2999-01-01T00:00:00+00:00"))
     out = run(app, ["accuracy", "--config", str(config)]).output

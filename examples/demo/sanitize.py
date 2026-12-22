@@ -101,5 +101,6 @@ if __name__ == "__main__":
         out.unlink()
         sys.exit(f"{raw}: Tula reads a different profile from the sanitized log; nothing written")
     print(
-        f"{out}: {len(text.splitlines())} events, {len(text.encode())} bytes; Tula reads the same profile as from {raw.name}"
+        f"{out}: {len(text.splitlines())} events, {len(text.encode())} bytes; Tula reads the same profile as from "
+        f"{raw.name}"
     )

@@ -16,6 +16,7 @@ out, data = sys.argv[1], tempfile.mkdtemp()
 
 
 def session(name, log=True):
+    # keep skew visible
     b = (
         SparkSession.builder.master("local[4]")
         .appName(name)
@@ -23,7 +24,7 @@ def session(name, log=True):
         .config("spark.sql.shuffle.partitions", "16")
         .config("spark.sql.autoBroadcastJoinThreshold", "-1")  # force shuffle joins
         .config("spark.sql.adaptive.coalescePartitions.enabled", "false")
-    )  # keep skew visible
+    )
     if log:
         b = (
             b.config("spark.eventLog.enabled", "true")

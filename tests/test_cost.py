@@ -35,9 +35,8 @@ def test_worked_example_window():
     assert near(c0, 0.02058, 5) and c0 == model.current_cost([example], prices, WINDOW)
     for n, shown in {2: 105.5, 3: 79.1, 4: 63.3, 5: 52.7, 8: 35.2, 12: 24.3}.items():
         t_be = model.break_even(c0, at(n), prices, WINDOW)
-        assert (
-            near(t_be, shown, 1) and abs(t_be / T0 - 7 / (n + 1)) < 1e-12
-        )  # slowdown (N0 + 1)/(N + 1): no runtime model
+        # slowdown (N0 + 1)/(N + 1): no runtime model
+        assert near(t_be, shown, 1) and abs(t_be / T0 - 7 / (n + 1)) < 1e-12
     for n, t, shown in [
         (2, 74.5, 0.01455),
         (3, 66.9, 0.01741),
@@ -88,9 +87,8 @@ def test_billing_boundaries_minimum_and_no_rounding():
     assert model.cost(four, 1, prices, WINDOW) == r and model.cost(four, 30, prices, WINDOW) == r * 30
     # lifecycle: the minimum applies to the cluster's lifetime, runtime plus overhead
     short = model.Billing("lifecycle", overhead_s=20.0)
-    assert (
-        model.cost(four, 30, prices, short) == model.cost(four, 40, prices, short) == r * 60
-    )  # lifetime 50 s, then 60 s
+    # lifetime 50 s, then 60 s
+    assert model.cost(four, 30, prices, short) == model.cost(four, 40, prices, short) == r * 60
     assert model.cost(four, 41, prices, short) == r * 61
     assert model.cost(four, 30, prices, model.Billing("lifecycle", overhead_s=0.0)) == r * 60  # zero overhead, stated
     assert model.cost(four, 0, prices, STATED) == r * 275  # the overhead alone is past the minimum
@@ -175,14 +173,11 @@ def test_meeting_the_deadline_can_lose_money():
     """Each count below meets its runtime limit and costs more than now: the deadline and the saving are separate checks."""
     c0 = model.cost(six, T0, prices, WINDOW)
     eight, sla = 41.5, 85  # the worker-count analysis §10: 8 workers' point estimate meets --sla 85s
-    assert (
-        eight <= sla and eight > model.break_even(c0, at(8), prices, WINDOW) and costs_near(8, eight, 0.02432)
-    )  # +18%
+    # It meets the SLA past break-even: 18% dearer than now.
+    assert eight <= sla and eight > model.break_even(c0, at(8), prices, WINDOW) and costs_near(8, eight, 0.02432)
     assert model.break_even(model.cost(six, T0, prices, STATED), at(8), prices, STATED) is None  # lifecycle: never
-    ten, tight = (
-        39.3,
-        40,
-    )  # the worker-count analysis §10: only 10 workers meet --sla 40s, which the current count misses
+    # the worker-count analysis §10: only 10 workers meet --sla 40s, which the current count misses
+    ten, tight = 39.3, 40
     assert (
         ten <= tight < T0
         and costs_near(10, ten, 0.02814)

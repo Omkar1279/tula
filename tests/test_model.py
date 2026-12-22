@@ -130,9 +130,8 @@ def test_gate2_evaluation_on_a_small_grid():
     assert result["repeats"] == 2 and result["sla_misses"] == 0
     late = model.evaluate(runs, p.job, runs[0].config, sla=1, constants=model.data("constants"), prices=prices)
     assert late["decision"].verdict == "no supported downsizing decision" and late["best"] is None
-    assert (
-        model.naive_workers(10e12, 2) == 497
-    )  # 10^13 bytes / 128 MiB = 74,506 partitions, 150 per node and model.naive_workers(1e9, 2) == 2
+    assert model.naive_workers(10e12, 2) == 497  # 10^13 bytes / 128 MiB = 74,506 partitions, 150 per node
+    assert model.naive_workers(1e9, 2) == 2  # under one node's partitions: the platform minimum
     assert "too few" in model.gate1([0.1] * 5, [True] * 5) and "pass" in model.gate1([0.1] * 30, [True] * 30)
 
 

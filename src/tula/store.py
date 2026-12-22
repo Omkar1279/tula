@@ -62,56 +62,51 @@ class UnsupportedSchemaError(ValueError):
     """An existing history cannot be used without an explicit migration."""
 
 
+def _unsupported(path, problem: str) -> UnsupportedSchemaError:
+    return UnsupportedSchemaError(
+        f"unsupported Tula history schema at {path} ({problem}). "
+        "The file was not changed. Keep it as a backup and reingest event logs into a new --db path."
+    )
+
+
+def _columns(con: sqlite3.Connection, table: str) -> list[tuple]:
+    """Each column's name, type, NOT NULL flag, primary-key position and hidden flag."""
+    return [(r[1], r[2], r[3], r[5], r[6]) for r in con.execute(f"PRAGMA table_xinfo({table})")]
+
+
+def _foreign_keys(con: sqlite3.Connection, table: str) -> list[tuple]:
+    return con.execute(f"PRAGMA foreign_key_list({table})").fetchall()
+
+
+def _indexes(con: sqlite3.Connection, table: str) -> dict[str, tuple]:
+    """Each index by name: its unique, origin and partial flags, its columns and its SQL."""
+    indexes = {}
+    for r in con.execute(f"PRAGMA index_list({table})"):
+        name = r[1]
+        columns = tuple(x[2] for x in con.execute(f'PRAGMA index_info("{name}")'))
+        sql = con.execute("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?", (name,)).fetchone()[0]
+        indexes[name] = (r[2], r[3], r[4], columns, sql)
+    return indexes
+
+
 def _check_schema(db: sqlite3.Connection, path) -> None:
     """Check an existing file without changing its schema or version."""
     version = db.execute("PRAGMA user_version").fetchone()[0]
     if version != 2:
-        raise UnsupportedSchemaError(
-            f"unsupported Tula history schema at {path} (version {version}; expected 2). "
-            "The file was not changed. Keep it as a backup and reingest event logs into a new --db path."
-        )
+        raise _unsupported(path, f"version {version}; expected 2")
     expected = sqlite3.connect(":memory:")
     try:
         expected.executescript(_DDL)
         for table in ("runs", "predictions"):
-            columns = lambda con, table=table: [
-                (r[1], r[2], r[3], r[5], r[6]) for r in con.execute(f"PRAGMA table_xinfo({table})")
-            ]
-            if columns(db) != columns(expected):
-                raise UnsupportedSchemaError(
-                    f"unsupported Tula history schema at {path} ({table} columns differ from version 2). "
-                    "The file was not changed. Keep it as a backup and reingest event logs into a new --db path."
-                )
-            foreign_keys = lambda con, table=table: con.execute(f"PRAGMA foreign_key_list({table})").fetchall()
-            if foreign_keys(db) != foreign_keys(expected):
-                raise UnsupportedSchemaError(
-                    f"unsupported Tula history schema at {path} ({table} foreign keys differ from version 2). "
-                    "The file was not changed. Keep it as a backup and reingest event logs into a new --db path."
-                )
+            if _columns(db, table) != _columns(expected, table):
+                raise _unsupported(path, f"{table} columns differ from version 2")
+            if _foreign_keys(db, table) != _foreign_keys(expected, table):
+                raise _unsupported(path, f"{table} foreign keys differ from version 2")
         if db.execute("SELECT 1 FROM sqlite_master WHERE type = 'trigger' LIMIT 1").fetchone():
-            raise UnsupportedSchemaError(
-                f"unsupported Tula history schema at {path} (unexpected trigger). "
-                "The file was not changed. Keep it as a backup and reingest event logs into a new --db path."
-            )
+            raise _unsupported(path, "unexpected trigger")
         for table in ("runs", "predictions"):
-            indexes = lambda con, table=table: {
-                r[1]: (
-                    r[2],
-                    r[3],
-                    r[4],
-                    tuple(x[2] for x in con.execute(f'PRAGMA index_info("{r[1]}")')),
-                    con.execute("SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?", (r[1],)).fetchone()[
-                        0
-                    ],
-                )
-                for r in con.execute(f"PRAGMA index_list({table})")
-            }
-            actual, required = indexes(db), indexes(expected)
-            if actual != required:
-                raise UnsupportedSchemaError(
-                    f"unsupported Tula history schema at {path} ({table} indexes differ from version 2). "
-                    "The file was not changed. Keep it as a backup and reingest event logs into a new --db path."
-                )
+            if _indexes(db, table) != _indexes(expected, table):
+                raise _unsupported(path, f"{table} indexes differ from version 2")
     finally:
         expected.close()
 

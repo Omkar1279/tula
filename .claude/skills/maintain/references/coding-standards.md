@@ -15,7 +15,7 @@ Before keeping a line, ask three questions:
 - **Records.** Use `msgspec.Struct` for stored documents and `NamedTuple` for small immutable results. Use plain functions for behaviour. Add a class only for a plugin.
 - **Control flow.**
   - Prefer an early return to nesting.
-  - Use a chained conditional expression only for a priority list of short values, like the order in which `decide()` rejects counts. Otherwise use `if`/`elif`.
+  - Use a chained conditional expression only for a priority list of short values, like the workload class in `WorkloadProfile.shape()`. Otherwise use `if`/`elif`.
   - Never nest a comprehension more than two `for` clauses deep.
 - **Errors.**
   - The library raises `ValueError` saying what is wrong and what would fix it.

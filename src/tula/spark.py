@@ -226,9 +226,8 @@ def collect(files: list[Path], instance_type: str | None = None) -> WorkloadProf
                 i = ev.Task_Info
                 bad_times += i.Finish_Time < i.Launch_Time
                 records += ev.Task_Metrics.Input_Metrics.Records_Read
-                buffers.setdefault((ev.Stage_ID, ev.Stage_Attempt_ID), array("d")).extend(
-                    _row(ev.Task_Metrics) + (i.Launch_Time, ids.setdefault(i.Executor_ID, len(ids)))
-                )
+                row = _row(ev.Task_Metrics) + (i.Launch_Time, ids.setdefault(i.Executor_ID, len(ids)))
+                buffers.setdefault((ev.Stage_ID, ev.Stage_Attempt_ID), array("d")).extend(row)
             case StageSubmitted():
                 open_stages[ev.Stage_Info.Stage_ID, ev.Stage_Info.Stage_Attempt_ID] = ev.Stage_Info
             case StageCompleted():
@@ -260,9 +259,9 @@ def collect(files: list[Path], instance_type: str | None = None) -> WorkloadProf
     stages.sort(key=lambda s: [int(x) for x in s.id.split(".")])  # completion order varies between runs
     input_bytes = sum(s.input_bytes for s in stages)
     planned = sum(s.tasks for s in stages if not s.failed) + sum(si.Number_of_Tasks for si in open_stages.values())
-    done = sum(min(s.tasks_done, s.tasks) for s in stages if not s.failed) + sum(
-        len(buffers.get(k, ())) // _WIDTH for k in open_stages
-    )
+    done = sum(min(s.tasks_done, s.tasks) for s in stages if not s.failed)
+    done += sum(len(buffers.get(k, ())) // _WIDTH for k in open_stages)  # tasks of stages that never completed
+    under_reported = records and 0 < input_bytes / records < MIN_BYTES_PER_RECORD
     for failed, message in [
         (end is None, "no application-end event: the application crashed or the log was cut short"),
         (open_stages, f"{len(open_stages)} stage(s) never completed"),
@@ -270,10 +269,10 @@ def collect(files: list[Path], instance_type: str | None = None) -> WorkloadProf
         (bad_times, f"{bad_times} task or stage end time(s) before the start time"),
         (undecodable, f"{undecodable} event(s) could not be decoded"),
         (
-            records and 0 < input_bytes / records < MIN_BYTES_PER_RECORD,
+            under_reported,
             (
-                f"input bytes look under-reported ({input_bytes / max(records, 1):.2f} "
-                "bytes per record read): shuffle ratio, workload class and work per GB are unreliable"
+                f"input bytes look under-reported ({input_bytes / max(records, 1):.2f} bytes per record read): "
+                "shuffle ratio, workload class and work per GB are unreliable"
             ),
         ),
     ]:
@@ -281,7 +280,6 @@ def collect(files: list[Path], instance_type: str | None = None) -> WorkloadProf
             problems.append(message)
 
     last = end or max((b for _, b in intervals), default=app.Timestamp)
-    flag = lambda key, default: props.get(key, default).lower() == "true"
     return WorkloadProfile(
         job=app.App_Name,
         app_id=app.App_ID,
@@ -294,25 +292,27 @@ def collect(files: list[Path], instance_type: str | None = None) -> WorkloadProf
         config=_config(props, executors, peak, instance_type),
         input_bytes=input_bytes,
         stages=stages,
-        extensions={
-            "spark": {
-                "coalesce": flag("spark.sql.adaptive.enabled", "true")
-                and flag("spark.sql.adaptive.coalescePartitions.enabled", "true"),
-                "parallelism_first": flag("spark.sql.adaptive.coalescePartitions.parallelismFirst", "true"),
-                "dynamic_allocation": flag("spark.dynamicAllocation.enabled", "false"),
-                "shuffle_partitions": int(props.get("spark.sql.shuffle.partitions", DEFAULTS["shuffle_partitions"])),
-                "open_cost_bytes": _bytes(
-                    props.get("spark.sql.files.openCostInBytes", str(DEFAULTS["open_cost_bytes"]))
-                ),
-                "min_partition_bytes": _bytes(
-                    props.get(
-                        "spark.sql.adaptive.coalescePartitions.minPartitionSize", str(DEFAULTS["min_partition_bytes"])
-                    )
-                ),
-                "memory_fraction": float(props.get("spark.memory.fraction", DEFAULTS["memory_fraction"])),
-            }
-        },
+        extensions={"spark": _kept_settings(props)},
     )
+
+
+def _kept_settings(props: dict[str, str]) -> dict:
+    """The Spark settings the model reads, with Spark's default for any the log doesn't set: the only settings a
+    profile keeps."""
+    flag = lambda key, default: props.get(key, default).lower() == "true"
+    size = lambda key, default: _bytes(props.get(key, str(default)))
+    adaptive = flag("spark.sql.adaptive.enabled", "true")
+    return {
+        "coalesce": adaptive and flag("spark.sql.adaptive.coalescePartitions.enabled", "true"),
+        "parallelism_first": flag("spark.sql.adaptive.coalescePartitions.parallelismFirst", "true"),
+        "dynamic_allocation": flag("spark.dynamicAllocation.enabled", "false"),
+        "shuffle_partitions": int(props.get("spark.sql.shuffle.partitions", DEFAULTS["shuffle_partitions"])),
+        "open_cost_bytes": size("spark.sql.files.openCostInBytes", DEFAULTS["open_cost_bytes"]),
+        "min_partition_bytes": size(
+            "spark.sql.adaptive.coalescePartitions.minPartitionSize", DEFAULTS["min_partition_bytes"]
+        ),
+        "memory_fraction": float(props.get("spark.memory.fraction", DEFAULTS["memory_fraction"])),
+    }
 
 
 def _row(m: Metrics) -> tuple:
@@ -390,13 +390,11 @@ def _config(props: dict[str, str], executors: dict[str, ExecutorInfo], peak: int
     ex = [e for k, e in executors.items() if k != "driver"] or list(executors.values())  # local mode: driver runs tasks
     hosts = len({e.Host for e in ex}) or 1
     memory = _bytes(props.get("spark.executor.memory", "1g"), "m")
-    overhead = (
-        _bytes(props["spark.executor.memoryOverhead"], "m")
-        if "spark.executor.memoryOverhead" in props
-        else max(
-            MIN_OVERHEAD, float(props.get("spark.executor.memoryOverheadFactor", DEFAULTS["overhead_factor"])) * memory
-        )
-    )
+    if "spark.executor.memoryOverhead" in props:
+        overhead = _bytes(props["spark.executor.memoryOverhead"], "m")
+    else:
+        factor = float(props.get("spark.executor.memoryOverheadFactor", DEFAULTS["overhead_factor"]))
+        overhead = max(MIN_OVERHEAD, factor * memory)
     return Config(
         instance_type=instance_type,
         workers=hosts,

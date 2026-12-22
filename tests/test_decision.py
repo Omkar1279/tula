@@ -153,13 +153,15 @@ def test_master_and_worker_billing():
 
 def test_warm_up_is_counted_once():
     """Work at the new config is steady work plus warm-up per first task times the new first wave, nothing more."""
+    # 8 first-wave tasks at 2 workers: 5 s each
     stage = replace(
         p.stages[2], tasks_done=96, task_time_s=[2.0, 3.0, 12.0, 240.0], input_bytes=96 * 64 * MB, first_wave_s=40.0
-    )  # 8 first-wave tasks at 2 workers: 5 s each
+    )
     six = replace(four, workers=6)
+    # the source predicts itself
     assert model.stage_time(stage, two, two, 0, model.same(0.77)) == model.stage_time(
         replace(stage, first_wave_s=0.0), two, two, 0, model.same(0.77)
-    )  # the source predicts itself
+    )
     assert abs(model.stage_time(stage, two, six, 0, model.same(0.77)) - (240 - 40 + 5 * 24) / 24) < 1e-9
 
 
@@ -286,9 +288,8 @@ def test_the_cli_shows_and_stores_the_library_decision_from_the_first_runs(tmp_p
     agrees(out, d)
     (stored,) = [r for r in store.predictions(db) if r[2] == "recommend"]
     row, src = next(r for r in d.rows if r["workers"] == 4), model.basis(store.runs(db), "grid_shuffle")
-    assert msgspec.json.decode(stored[4], type=model.Config) == replace(
-        src[0].config, workers=4
-    )  # only the count changes
+    # only the count changes
+    assert msgspec.json.decode(stored[4], type=model.Config) == replace(src[0].config, workers=4)
     assert (stored[5], stored[6]) == (row["point"], row["guarded"])
 
 
@@ -513,15 +514,15 @@ def test_a_trial_already_running_is_scored_after_its_prediction_is_superseded(tm
     db.execute("UPDATE predictions SET created_at = '2999-01-01T00:00:00+00:00' WHERE id = ?", (first,))
     second = store.add_prediction(db, p.job, "predict", two, ["x"], 1e9, 61.0, 81.0, 0.02, 0.03, {})
     db.execute("UPDATE predictions SET created_at = '2999-01-03T00:00:00+00:00' WHERE id = ?", (second,))
-    store.add_run(
-        db, replace(p, app_id="trial", config=two, started_at="2999-01-02T00:00:00+00:00")
-    )  # started in between
+    # started in between
+    store.add_run(db, replace(p, app_id="trial", config=two, started_at="2999-01-02T00:00:00+00:00"))
     assert {r[0]: r[3] for r in store.predictions(db)} == {first: "scored", second: "open"}
 
 
 at = lambda minute: f"2999-01-01T00:{minute:02}:00+00:00"
-MADE = {"a": (1, 2, 90), "b": (3, 2, 120), "c": (4, 2, 120), "d": (4, 4, 120), "e": (8, 2, 120), "f": (8, 2, 150)}
 # minute made, workers, SLA
+MADE = {"a": (1, 2, 90), "b": (3, 2, 120), "c": (4, 2, 120), "d": (4, 4, 120), "e": (8, 2, 120), "f": (8, 2, 150)}
+# app id, minute started, workers, complete
 RAN = [
     ("r0", 1, 2, True),
     ("r1", 2, 2, True),
@@ -531,7 +532,7 @@ RAN = [
     ("r4", 7, 4, True),
     ("r5", 8, 2, True),
     ("r6", 9, 2, True),
-]  # app id, minute started, workers, complete
+]
 CHECKED = {
     "a": ("scored", "r1"),
     "b": ("superseded", None),
@@ -592,7 +593,8 @@ def timeline(schedule):
     forecasts = {
         name[i]: tuple(rest)
         for i, *rest in db.execute(
-            "SELECT id, created_at, config, input_files, runtime_p50_s, runtime_p95_s, cost, cost_current FROM predictions"
+            "SELECT id, created_at, config, input_files, runtime_p50_s, runtime_p95_s, cost, cost_current "
+            "FROM predictions"
         )
     }
     return checked, why, forecasts
@@ -611,9 +613,10 @@ def test_each_run_checks_the_latest_prediction_made_before_it_started_whatever_t
     assert (
         checked == CHECKED and why.keys() == UNSCORED.keys() and all(why[r].startswith(w) for r, w in UNSCORED.items())
     )
+    # as made, scored or not
     assert {k: (f[0], json.loads(f[2])["sla_s"], f[3:]) for k, f in forecasts.items()} == {
         k: (at(m), sla, (60.0 + m, 80.0, 0.02, 0.03)) for k, (m, _, sla) in MADE.items()
-    }  # as made, scored or not
+    }
     rng = random.Random(14)
     for i in range(60):
         runs = rng.sample(ran, len(ran)) if i else ran[::-1]

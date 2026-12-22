@@ -15,12 +15,10 @@ from tula import model
 from tula.schema import WorkloadProfile
 from test_decision import grid
 
-runs = [
-    p for p in grid() if p.job.startswith("grid_") and p.completeness >= model.MIN_COMPLETENESS
-]  # the warm-up job is not one
-example = next(
-    p for p in runs if p.app_id == "application_1797605853235_0003"
-)  # shuffle, 6 workers, the worker-count analysis §7.1
+# the warm-up job is not one
+runs = [p for p in grid() if p.job.startswith("grid_") and p.completeness >= model.MIN_COMPLETENESS]
+# shuffle, 6 workers, the worker-count analysis §7.1
+example = next(p for p in runs if p.app_id == "application_1797605853235_0003")
 COUNTS = range(1, 65)
 
 
@@ -160,9 +158,8 @@ def test_refusals_and_negative_fixed_time():
             model.two_number(p, 2)
     s, n0, W, F = numbers(example)[:4]
     every = sum(x.task_time_s[3] for x in example.stages if x.tasks_done)
-    squeezed = replace(
-        example, runtime_s=(W + F / 2) / (s * n0)
-    )  # B > 0 but B' < 0: the slots can't hold the task time
+    # B > 0 but B' < 0: the slots can't hold the task time
+    squeezed = replace(example, runtime_s=(W + F / 2) / (s * n0))
     assert numbers(squeezed)[4] > 0 > numbers(squeezed)[5]
     with pytest.raises(ValueError, match="can't run"):
         model.two_number(squeezed, 2)

@@ -52,13 +52,11 @@ def tasks(
     k = s.tasks_done
     same_split = (new.input_split_bytes, slots(new)) == (old.input_split_bytes, slots(old))
     same_target = (new.shuffle_partition_bytes, slots(new)) == (old.shuffle_partition_bytes, slots(old))
-    if (
-        new == old or s.input_bytes and same_split or not s.input_bytes and same_target
-    ):  # what Spark's rules read is unchanged
+    # What Spark's rules read is unchanged.
+    if new == old or (s.input_bytes and same_split) or (not s.input_bytes and same_target):
         return k
-    if (
-        s.input_bytes
-    ):  # bytes the splits covered: k full splits if split-bound, else k open costs; never under bytes read
+    if s.input_bytes:
+        # Bytes the splits covered: k full splits if split-bound, else k open costs; never under bytes read.
         total = max(s.input_bytes, k * old.input_split_bytes if k > slots(old) else k * open_cost_bytes)
         return math.ceil(total / min(new.input_split_bytes, max(open_cost_bytes, total / slots(new))))
     if s.shuffle_read_bytes and coalesce:
@@ -159,14 +157,10 @@ def fit(profiles: list[WorkloadProfile]) -> tuple[float, float]:
 
 
 def change(a: Config, b: Config) -> str:
-    cores = (a.instance_type, a.workers, a.executors_per_node, a.cores_per_executor) != (
-        b.instance_type,
-        b.workers,
-        b.executors_per_node,
-        b.cores_per_executor,
-    )
-    partitions = (a.input_split_bytes, a.shuffle_partition_bytes) != (b.input_split_bytes, b.shuffle_partition_bytes)
-    return ("same config", "partition size", "cores", "both")[2 * cores + partitions]
+    cores = lambda c: (c.instance_type, c.workers, c.executors_per_node, c.cores_per_executor)
+    partitions = lambda c: (c.input_split_bytes, c.shuffle_partition_bytes)
+    cores_changed, partitions_changed = cores(a) != cores(b), partitions(a) != partitions(b)
+    return ("same config", "partition size", "cores", "both")[2 * cores_changed + partitions_changed]
 
 
 def backtest(
@@ -180,24 +174,9 @@ def backtest(
     for job in sorted({p.job for p in runs}):
         delta, gamma = fit([p for p in runs if p.job != job])
         mine = [p for p in runs if p.job == job]
-        rows += [
-            (
-                job,
-                change(a.config, b.config),
-                a,
-                b,
-                predict(
-                    a,
-                    b.config,
-                    delta,
-                    transfer(a.config.instance_type, b.config.instance_type, gamma, instances, machines),
-                ),
-                b.runtime_s,
-            )
-            for a in mine
-            for b in mine
-            if a is not b
-        ]
+        for a, b in [(a, b) for a in mine for b in mine if a is not b]:
+            m = transfer(a.config.instance_type, b.config.instance_type, gamma, instances, machines)
+            rows.append((job, change(a.config, b.config), a, b, predict(a, b.config, delta, m), b.runtime_s))
     return rows
 
 
@@ -278,21 +257,19 @@ def move(c: Config, machine: str, machines: dict) -> Config:
     Spark will apply, unless the run had Spark's minimum overhead; then the default factor."""
     if machine == c.instance_type:
         return c
-    m, share = (
-        machines[machine],
-        c.executors_per_node * (c.executor_memory_gib + c.overhead_gib) / machines[c.instance_type]["memory_gib"],
-    )
-    factor = (
-        c.overhead_gib / c.executor_memory_gib if c.overhead_gib * 2**30 > MIN_OVERHEAD else DEFAULTS["overhead_factor"]
-    )
+    m = machines[machine]
+    share = c.executors_per_node * (c.executor_memory_gib + c.overhead_gib) / machines[c.instance_type]["memory_gib"]
+    if c.overhead_gib * 2**30 > MIN_OVERHEAD:
+        factor = c.overhead_gib / c.executor_memory_gib
+    else:
+        factor = DEFAULTS["overhead_factor"]
     cores = min(c.cores_per_executor, m["vcpu"])
-    heap = round(
-        share * m["memory_gib"] * 1024 / (m["vcpu"] // cores) / (1 + factor)
-    )  # MiB; round, so float error loses none
+    executors = m["vcpu"] // cores
+    heap = round(share * m["memory_gib"] * 1024 / executors / (1 + factor))  # MiB; round, so float error loses none
     return replace(
         c,
         instance_type=machine,
-        executors_per_node=m["vcpu"] // cores,
+        executors_per_node=executors,
         cores_per_executor=cores,
         executor_memory_gib=heap / 1024,
         overhead_gib=max(MIN_OVERHEAD / MB, heap * factor) / 1024,
@@ -323,20 +300,18 @@ def fits_memory(p: WorkloadProfile, new: Config, headroom: float = MEMORY_HEADRO
     fraction = p.extensions.get("spark", {}).get("memory_fraction", DEFAULTS["memory_fraction"])  # the run's setting
     per_task = lambda c: (c.executor_memory_gib * 2**30 - RESERVED_MEMORY) * fraction / c.cores_per_executor
     for s in p.stages:
-        if s.tasks_done and (s.input_bytes or s.shuffle_read_bytes):
-            grow = s.tasks_done / tasks(s, p.config, new, **_spark(p))
-            missing, had = (
-                s.shuffle_read_bytes and not s.peak_memory_max_bytes,
-                s.peak_memory_max_bytes / per_task(p.config),
-            )
-            if (
-                s.peak_memory_max_bytes * (1 if _hot(s, p.config) else grow) / per_task(new) > max(headroom, had)
-                or grow > 1
-                and (s.spill_disk_bytes or missing)
-                or missing
-                and per_task(new) < per_task(p.config)
-            ):
-                return False
+        if not s.tasks_done or not (s.input_bytes or s.shuffle_read_bytes):
+            continue
+        grow = s.tasks_done / tasks(s, p.config, new, **_spark(p))
+        missing = s.shuffle_read_bytes and not s.peak_memory_max_bytes
+        had = s.peak_memory_max_bytes / per_task(p.config)
+        needs = s.peak_memory_max_bytes * (1 if _hot(s, p.config) else grow) / per_task(new)
+        if (
+            needs > max(headroom, had)
+            or (grow > 1 and (s.spill_disk_bytes or missing))
+            or (missing and per_task(new) < per_task(p.config))
+        ):
+            return False
     return True
 
 
@@ -360,14 +335,13 @@ def conditions(basis_runs: list[WorkloadProfile], run: WorkloadProfile) -> list[
     conditions held. Only scores where they held feed the job's own p95 bound. Thresholds are starting values."""
     inputs, shape = [p.input_bytes for p in basis_runs], run.shape()
     ratio = float(np.median([p.shape()["shuffle_ratio"] for p in basis_runs]))
+    low, high = CONDITIONS["input_low"] * min(inputs), CONDITIONS["input_high"] * max(inputs)
+    tolerance = CONDITIONS["shuffle_change"] * max(ratio, CONDITIONS["shuffle_floor"])
     changed = {
-        "input size": not CONDITIONS["input_low"] * min(inputs)
-        <= run.input_bytes
-        <= CONDITIONS["input_high"] * max(inputs),
+        "input size": not low <= run.input_bytes <= high,
         "Spark version": run.engine_version not in {p.engine_version for p in basis_runs},
         "workload class": shape["class"] != basis_runs[0].shape()["class"],
-        "shuffle per input byte": abs(shape["shuffle_ratio"] - ratio)
-        > CONDITIONS["shuffle_change"] * max(ratio, CONDITIONS["shuffle_floor"]),
+        "shuffle per input byte": abs(shape["shuffle_ratio"] - ratio) > tolerance,
         "dynamic allocation": _dynamic(run) != _dynamic(basis_runs[0]),
     }
     return [k for k, v in changed.items() if v]
@@ -386,11 +360,9 @@ def factors(instances: dict | None, machine: str, constants: dict) -> tuple[floa
     equal per core (docs/model.md §7) and get gamma from the constants."""
     instances = instances or {"machines": {}, "reference": ""}
     m = instances["machines"].get(machine)
-    return (
-        (m["speed"], m.get("gamma", constants["gamma"]), True)
-        if m
-        else (1.0, constants["gamma"], machine == instances["reference"])
-    )
+    if m:
+        return m["speed"], m.get("gamma", constants["gamma"]), True
+    return 1.0, constants["gamma"], machine == instances["reference"]
 
 
 def transfer(old: str, new: str, gamma: float, instances: dict | None, machines: dict | None) -> Move:
@@ -412,19 +384,8 @@ def estimate(
     """Point runtime (median over basis runs) and an empirical upper bound. Own residuals give a nominal
     conformal bound at 19 scores; otherwise use the in-sample class preset. Neither establishes p95 coverage
     on new workloads/clusters; calibration requires comparable, exchangeable scores and separate validation."""
-    p50 = float(
-        np.median(
-            [
-                predict(
-                    p,
-                    new,
-                    constants["delta_wave_s"],
-                    transfer(p.config.instance_type, new.instance_type, constants["gamma"], instances, machines),
-                )
-                for p in runs
-            ]
-        )
-    )
+    moved = lambda p: transfer(p.config.instance_type, new.instance_type, constants["gamma"], instances, machines)
+    p50 = float(np.median([predict(p, new, constants["delta_wave_s"], moved(p)) for p in runs]))
     q = conformal(own)
     return p50, p50 * math.exp(constants["p95_log_residual"][runs[0].shape()["class"]] if q is None else q)
 
@@ -519,6 +480,51 @@ def economic_optimum(A: float, D: float, r: float, minimum: float = 0) -> tuple[
 
 
 RESOURCE = ("platform minimum", "task memory", "vCPU quota")  # checks a count fails whatever its runtime
+# The numbers in each count's row of a Decision, between its "workers" and its "reason".
+_ROW_KEYS = (
+    "point",
+    "low",
+    "high",
+    "guarded",
+    "cost",
+    "cost_point",
+    "saving",
+    "break_even",
+    "sla_slack",
+    "cost_slack",
+    "loses_saving",
+    "rank",
+)
+
+
+def _median_range(runs: list[WorkloadProfile], workers: int) -> Range:
+    """two_number() for each run, then the median over the runs of each end of the range."""
+    ends = zip(*(two_number(p, workers) for p in runs))
+    return Range(*(float(np.median(x)) for x in ends))
+
+
+def _economics(runs: list[WorkloadProfile], c: Config, prices: dict, billing: Billing, rows: list[dict]) -> dict:
+    """decide()'s closed-form analysis for two_number() on the job's own runs: the medians of B, A = W/s and the
+    chain floor, r = master price / worker price, and N_econ without and with the billing minimum."""
+    s = c.executors_per_node * c.cores_per_executor
+    overhead, minimum = billed_terms(billing, prices)
+    A = float(np.median([_work(p)[0] / s for p in runs]))
+    B = float(np.median([p.runtime_s - _work(p)[0] / (s * c.workers) for p in runs]))
+    masters = rate(replace(c, workers=0), prices, billing.master)
+    r = masters / (rate(replace(c, workers=1), prices, billing.master) - masters)
+    n_econ, trend = economic_optimum(A, B + overhead, r)
+    billed_econ, billed_trend = economic_optimum(A, B + overhead, r, minimum)
+    return {
+        "fixed_s": B,
+        "work_s": A,
+        "price_ratio": r,
+        "n_econ": n_econ,
+        "economic_shape": trend,
+        "floor_s": float(np.median([floor(p) for p in runs])),
+        "n_econ_billed": billed_econ,
+        "billed_economic_shape": billed_trend,
+        "minimum_binds": any(x["point"] is not None and x["point"] + overhead < minimum for x in rows),
+    }
 
 
 def decide(
@@ -577,61 +583,53 @@ def decide(
         )
     if margin is not None and margin < 0:
         raise ValueError(f"margin {margin} is negative")
-    supplied, analytic = forecast is not None, forecast is None and estimator == "two-number"
-    if analytic:
+    analytic = forecast is None and estimator == "two-number"
+    if forecast is not None:
+        method = "a supplied forecast"
+    elif analytic:
         try:
             for p in runs:
                 two_number(p, c.workers)
         except ValueError as e:
             return Decision("inspect only", c.workers, str(e), "", [], {})
-        forecast = lambda n: Range(*(float(np.median(x)) for x in zip(*(two_number(p, n.workers) for p in runs))))
-    elif forecast is None and estimator == "stage":
+        forecast = lambda n: _median_range(runs, n.workers)
+        method = "two-number estimate"
+    elif estimator == "stage":
         forecast = lambda n: Range(*[estimate(runs, n, constants, (), instances, prices["machines"])[0]] * 3)
-    elif forecast is None:
+        method = "stage forecast"
+    else:
         raise ValueError(f"unknown estimator {estimator!r}: two-number or stage")
     factor = math.exp(constants["p95_log_residual"][cls]) if margin is None else 1 + margin
-    q = conformal(own)
-    evidence = [
-        (
+    if margin is None:
+        policy = (
             f"level B: the range end, with the grid margin +{factor - 1:.1%} for {cls} jobs on the SLA check "
             "(empirical, fitted in-sample on one Dataproc grid)"
         )
-        if margin is None
-        else f"level B: the range end, with a stated margin +{margin:.1%} on the SLA check",
+    else:
+        policy = f"level B: the range end, with a stated margin +{margin:.1%} on the SLA check"
+    evidence = [
+        policy,
         f"cost at the {'guarded runtime' if guard_cost else 'range end'}",
         "guarded runtime is not a calibrated p95",
-        "a supplied forecast" if supplied else "two-number estimate" if analytic else "stage forecast",
+        method,
         f"billing {billing.basis}",
     ]
+    q = conformal(own)
     if q is not None:
         evidence.append(
             f"the job's own {len(own)} scores would give level C at +{math.exp(q) - 1:.1%}, unused until "
             "they are filtered by model version"
         )
+
     baseline, now = current_cost(runs, prices, billing), float(np.median([p.runtime_s for p in runs]))
-    vcpu, least, rows = prices["machines"][c.instance_type]["vcpu"], max(1, prices["min_workers"]), []
+    vcpu = prices["machines"][c.instance_type]["vcpu"]
+    least = max(1, prices["min_workers"])
+    rows = []
     for w in sorted({*allowed, c.workers}, reverse=True):
-        n, row = (
-            replace(c, workers=w),
-            dict.fromkeys(
-                (
-                    "point",
-                    "low",
-                    "high",
-                    "guarded",
-                    "cost",
-                    "cost_point",
-                    "saving",
-                    "break_even",
-                    "sla_slack",
-                    "cost_slack",
-                    "loses_saving",
-                    "rank",
-                )
-            ),
-        )
+        n = replace(c, workers=w)
+        row = {"workers": w, **dict.fromkeys(_ROW_KEYS)}
         if w != c.workers and w < least:
-            rows.append({"workers": w, **row, "reason": f"platform minimum: {prices['min_workers']} workers"})
+            rows.append({**row, "reason": f"platform minimum: {prices['min_workers']} workers"})
             continue
         t = forecast(n)
         row.update(
@@ -648,28 +646,29 @@ def decide(
             sla_slack=None if sla is None or t.high == 0 else sla / t.high - 1,
             cost_slack=None if row["break_even"] is None or t.high == 0 else row["break_even"] / t.high - 1,
         )
-        reason = (
-            "current count"
-            if w == c.workers
-            else "task memory"
-            if not all(fits_memory(p, n) for p in runs)
-            else "vCPU quota"
-            if max_vcpus and (w + prices["master_nodes"]) * vcpu > max_vcpus
-            else "guarded runtime over the SLA"
-            if sla is not None and row["guarded"] > sla
-            else "no cheaper than the baseline"
-            if row["cost"] >= baseline
-            else "more workers than now: outside the trial scope"
-            if w > c.workers
-            else ""
-        )
+        if w == c.workers:
+            reason = "current count"
+        elif not all(fits_memory(p, n) for p in runs):
+            reason = "task memory"
+        elif max_vcpus and (w + prices["master_nodes"]) * vcpu > max_vcpus:
+            reason = "vCPU quota"
+        elif sla is not None and row["guarded"] > sla:
+            reason = "guarded runtime over the SLA"
+        elif row["cost"] >= baseline:
+            reason = "no cheaper than the baseline"
+        elif w > c.workers:
+            reason = "more workers than now: outside the trial scope"
+        else:
+            reason = ""
+        # It meets the SLA guarded, but costs no less than now.
         row["loses_saving"] = (
             w != c.workers
             and sla is not None
             and row["guarded"] <= sla
             and cost(n, row["guarded"], prices, billing) >= baseline
-        )  # it meets the SLA guarded, but costs no less than now
-        rows.append({"workers": w, **row, "reason": reason})
+        )
+        rows.append({**row, "reason": reason})
+
     eligible = sorted(
         (r for r in rows if not r["reason"]), key=lambda r: (r["cost"], r["guarded"], c.workers - r["workers"])
     )
@@ -695,64 +694,38 @@ def decide(
         "n_sla": min((r["workers"] for r in meets), default=None) if sla is not None else None,
     }
     if analytic:
-        s, (ovh, minimum) = c.executors_per_node * c.cores_per_executor, billed_terms(billing, prices)
-        A = float(np.median([_work(p)[0] / s for p in runs]))
-        B = float(np.median([p.runtime_s - _work(p)[0] / (s * c.workers) for p in runs]))
-        masters = rate(replace(c, workers=0), prices, billing.master)
-        r = masters / (rate(replace(c, workers=1), prices, billing.master) - masters)
-        n_econ, trend = economic_optimum(A, B + ovh, r)
-        billed_econ, billed_trend = economic_optimum(A, B + ovh, r, minimum)
-        analysis.update(
-            fixed_s=B,
-            work_s=A,
-            price_ratio=r,
-            n_econ=n_econ,
-            economic_shape=trend,
-            floor_s=float(np.median([floor(p) for p in runs])),
-            n_econ_billed=billed_econ,
-            billed_economic_shape=billed_trend,
-            minimum_binds=any(x["point"] is not None and x["point"] + ovh < minimum for x in rows),
-        )
+        analysis.update(_economics(runs, c, prices, billing, rows))
+
     decision = lambda verdict, workers, why: Decision(verdict, workers, why, "; ".join(evidence), rows, analysis)
     if sla is None:
         return decision(
             "estimate only",
             c.workers,
-            f"no runtime limit (SLA): the cheapest allowed count is "
-            f"{analysis['optimum']} workers at the point estimate; give a limit for a trial",
+            f"no runtime limit (SLA): the cheapest allowed count is {analysis['optimum']} workers at the point "
+            "estimate; give a limit for a trial",
         )
     if now > sla:
+        if analysis["n_sla"]:
+            sla_count = f"at the point estimate {analysis['n_sla']} workers would meet it"
+        else:
+            sla_count = "no allowed count meets it at the point estimate"
         return decision(
             "no supported downsizing decision",
             c.workers,
-            f"the current count's median runtime, {now:.0f}s, "
-            f"is over the {sla:.0f}s limit; "
-            + (
-                f"at the point estimate {analysis['n_sla']} workers would meet it"
-                if analysis["n_sla"]
-                else "no allowed count meets it at the point estimate"
-            ),
+            f"the current count's median runtime, {now:.0f}s, is over the {sla:.0f}s limit; {sla_count}",
         )
     if eligible:
-        r = eligible[0]
-        return decision(
-            "test",
-            r["workers"],
-            "the cheapest smaller count whose guarded runtime meets the limit"
-            + (
-                f"; at its guarded runtime, {r['guarded']:.0f}s, it would cost no less than now: the margin "
+        pick = eligible[0]
+        why = "the cheapest smaller count whose guarded runtime meets the limit"
+        if pick["loses_saving"]:
+            why += (
+                f"; at its guarded runtime, {pick['guarded']:.0f}s, it would cost no less than now: the margin "
                 "protects the limit, not the saving"
-                if r["loses_saving"]
-                else ""
-            ),
-        )
-    return decision(
-        "keep",
-        c.workers,
-        "no smaller count passes every check"
-        if any(r["workers"] < c.workers for r in rows)
-        else "no allowed count is below the current one",
-    )
+            )
+        return decision("test", pick["workers"], why)
+    if any(r["workers"] < c.workers for r in rows):
+        return decision("keep", c.workers, "no smaller count passes every check")
+    return decision("keep", c.workers, "no allowed count is below the current one")
 
 
 def fit_instances(profiles: list[WorkloadProfile], reference: str) -> dict[str, dict]:
@@ -802,18 +775,15 @@ def held_out(
 
 def gate1(errors: list[float], covered: list[bool]) -> str:
     """Validation check for one workload class: enough predictions, low enough error, high enough p95 coverage."""
-    n, mape, coverage = (
-        len(errors),
-        float(np.mean(errors)) if errors else 0.0,
-        float(np.mean(covered)) if covered else 0.0,
-    )
-    verdict = (
-        "too few predictions"
-        if n < GATE1["predictions"]
-        else "pass"
-        if mape <= GATE1["mape"] and coverage >= GATE1["coverage"]
-        else "fail"
-    )
+    n = len(errors)
+    mape = float(np.mean(errors)) if errors else 0.0
+    coverage = float(np.mean(covered)) if covered else 0.0
+    if n < GATE1["predictions"]:
+        verdict = "too few predictions"
+    elif mape <= GATE1["mape"] and coverage >= GATE1["coverage"]:
+        verdict = "pass"
+    else:
+        verdict = "fail"
     return f"{n:5} {mape:6.1%} {coverage:9.0%}   {verdict}"
 
 
@@ -875,14 +845,11 @@ def evaluate(
         return {"decision": d, "pick": pick, "best": best}  # no count at or below the source met the SLA every time
     naive = min(by, key=lambda c: abs(c.workers - naive_workers(by[source][0].input_bytes, prices["min_workers"])))
     rng = np.random.default_rng(seed)
-    saving = lambda base: (
-        np.percentile(
-            [1 - rng.choice(costs[pick]).mean() / rng.choice(costs[base]).mean() for _ in range(BOOTSTRAP)],
-            [2.5, 50, 97.5],
-        )
-        .round(3)
-        .tolist()
-    )  # 95% interval
+    # The saving against `base`: median and 95% interval over bootstrap resamples of each config's repeats.
+    resampled = lambda base: [
+        1 - rng.choice(costs[pick]).mean() / rng.choice(costs[base]).mean() for _ in range(BOOTSTRAP)
+    ]
+    saving = lambda base: np.percentile(resampled(base), [2.5, 50, 97.5]).round(3).tolist()
     return {
         "decision": d,
         "pick": pick,

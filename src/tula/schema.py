@@ -79,11 +79,12 @@ class WorkloadProfile(msgspec.Struct, kw_only=True):
         """
         shuffled = [s for s in self.stages if s.shuffle_read_bytes and s.tasks_done]
         ratio = sum(s.shuffle_write_bytes for s in self.stages) / self.input_bytes if self.input_bytes else 0.0
+        # (largest / median partition, largest partition bytes)
         skews = [
             (d[-1] / d[5] if d[5] else float("inf"), d[-1] * (s.input_bytes + s.shuffle_read_bytes) / s.tasks_done)
             for s in shuffled
             if (d := s.size_deciles)
-        ]  # (largest / median partition, largest partition bytes)
+        ]
         skewed = any(r > skew_factor and size > skew_min_bytes for r, size in skews)
         return {
             "class": "skewed" if skewed else "shuffle-heavy" if ratio >= shuffle_ratio else "narrow",
@@ -107,9 +108,8 @@ class Settings(msgspec.Struct, kw_only=True, forbid_unknown_fields=True):
     collector: str = "spark"
     adapter: str = "spark"
     max_vcpus: int | None = None  # the cluster's vCPU quota, masters included; unset: not checked
-    workers: list[int] = msgspec.field(
-        default_factory=list
-    )  # counts recommend may test; empty: all from the price file's minimum
+    # counts recommend may test; empty: all from the price file's minimum
+    workers: list[int] = msgspec.field(default_factory=list)
     instance_type: str | None = None  # the machine type of jobs without their own; `ingest --instance-type` wins
     # How runs are billed (docs/model.md §4): 'window' (the application's share of a cluster that runs anyway),
     # 'lifecycle' (a cluster per run, which needs cluster_overhead_s: provisioning, startup and teardown, measured or

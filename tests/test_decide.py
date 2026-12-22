@@ -76,12 +76,10 @@ def test_the_economic_optimum_is_where_the_cost_stops_falling():
         assert all(C(n - 1) + C(n + 1) >= 2 * C(n) for n in range(2, 60))  # convex
         best = min(range(1, 400), key=lambda n: (C(n), n))
         assert best == bracket(A * r / B, range(1, 400), C)
-    assert all(
-        (n + 1) * (Q(0) + Q(100) / n) > (n + 2) * (Q(100) / (n + 1)) for n in range(1, 50)
-    )  # B = 0: more is cheaper
-    assert all(
-        (n + 0) * (Q(5) + Q(100) / n) < (n + 1) * (Q(5) + Q(100) / (n + 1)) for n in range(1, 50)
-    )  # r = 0: fewer
+    # B = 0: more is cheaper
+    assert all((n + 1) * (Q(0) + Q(100) / n) > (n + 2) * (Q(100) / (n + 1)) for n in range(1, 50))
+    # r = 0: fewer
+    assert all((n + 0) * (Q(5) + Q(100) / n) < (n + 1) * (Q(5) + Q(100) / (n + 1)) for n in range(1, 50))
 
 
 def test_the_sla_is_met_from_n_sla_up():
@@ -92,7 +90,12 @@ def test_the_sla_is_met_from_n_sla_up():
     rng = random.Random(6)
     for _ in range(3000):
         B, A, sla = Q(rng.randint(0, 200), 2), Q(rng.randint(0, 2000), 2), Q(rng.randint(1, 400), 2)
-        expected = (1 if B <= sla else None) if A == 0 else None if sla <= B else max(1, math.ceil(A / (sla - B)))
+        if A == 0:
+            expected = 1 if B <= sla else None
+        elif sla <= B:
+            expected = None
+        else:
+            expected = max(1, math.ceil(A / (sla - B)))
         assert smallest(B, A, sla) == expected
     assert smallest(Q(30), Q(120), Q(50)) == 6 and T(Q(30), Q(120))(6) == 50  # equal to the limit at 6: it passes
     assert smallest(Q(0), Q(120), Q(50)) == 3 and smallest(Q(50), Q(120), Q(50)) is None
@@ -322,9 +325,8 @@ def test_where_the_billing_minimum_binds_the_closed_form_does_not_decide():
     )
     d = model.decide([short], list(range(2, 13)), None, prices, constants)
     assert d.analysis["optimum"] == 2 and round(d.analysis["n_econ"], 1) == 10.7 and "window+min" in d.evidence
-    assert (
-        round(d.analysis["n_econ_billed"], 2) == 1.93 and d.analysis["minimum_binds"]
-    )  # 114 / (60 − 1): it brackets 2
+    # 114 / (60 − 1): it brackets 2
+    assert round(d.analysis["n_econ_billed"], 2) == 1.93 and d.analysis["minimum_binds"]
     assert model.decide([short], list(range(2, 13)), None, prices, constants, billing=WINDOW).analysis["optimum"] == 11
 
 
