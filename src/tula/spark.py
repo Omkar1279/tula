@@ -324,6 +324,11 @@ def _kept_settings(props: dict[str, str]) -> dict:
     flag = lambda key, default: props.get(key, default).lower() == "true"
     size = lambda key, default: _bytes(props.get(key, str(default)))
     adaptive = flag("spark.sql.adaptive.enabled", "true")
+    gpu = (  # the RAPIDS plugin, unless it is off or only explains what it would run
+        "com.nvidia.spark.SQLPlugin" in props.get("spark.plugins", "")
+        and flag("spark.rapids.sql.enabled", "true")
+        and props.get("spark.rapids.sql.mode", "").lower() != "explainonly"
+    )
     return {
         "coalesce": adaptive and flag("spark.sql.adaptive.coalescePartitions.enabled", "true"),
         "parallelism_first": flag("spark.sql.adaptive.coalescePartitions.parallelismFirst", "true"),
@@ -334,7 +339,7 @@ def _kept_settings(props: dict[str, str]) -> dict:
             "spark.sql.adaptive.coalescePartitions.minPartitionSize", DEFAULTS["min_partition_bytes"]
         ),
         "memory_fraction": float(props.get("spark.memory.fraction", DEFAULTS["memory_fraction"])),
-    }
+    } | ({"gpu": True} if gpu else {})
 
 
 def _row(m: Metrics) -> tuple:
