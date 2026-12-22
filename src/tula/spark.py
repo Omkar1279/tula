@@ -91,6 +91,7 @@ class AppStart(_Event, tag="SparkListenerApplicationStart"):
     App_Name: str
     App_ID: str
     Timestamp: int
+    App_Attempt_ID: str = "1"  # YARN cluster mode counts the driver's restarts
 
 
 class AppEnd(_Event, tag="SparkListenerApplicationEnd"):
@@ -298,7 +299,8 @@ def collect(files: list[Path], instance_type: str | None = None) -> WorkloadProf
     last = end or max((b for _, b in intervals), default=app.Timestamp)
     return WorkloadProfile(
         job=app.App_Name,
-        app_id=app.App_ID,
+        # A restarted driver keeps its application id. Name later attempts as Spark names their logs.
+        app_id=app.App_ID if app.App_Attempt_ID == "1" else f"{app.App_ID}_{app.App_Attempt_ID}",
         engine_version=version,
         started_at=datetime.fromtimestamp(app.Timestamp / 1e3, UTC).isoformat(timespec="seconds"),
         runtime_s=(last - app.Timestamp) / 1e3,
