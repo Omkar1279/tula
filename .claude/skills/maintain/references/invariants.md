@@ -82,8 +82,8 @@ Some names look unused inside the repository but are part of the API. Keep:
 
 ## Coupling between files
 
-- **Benchmarks.** Private benchmarks, when present, import `tula` functions and each other by name; `CLAUDE.local.md`
-  lists those couplings.
+- **Benchmarks.** Private benchmarks, when present, import `tula` functions and each other by name; the maintainer's
+  private notes (see CLAUDE.md) list those couplings.
 - **Tests.**
   - Test modules import helpers and data from one another: `profiles`, `LOGS`, `grid`, `four`, `p`, `agrees`,
     `example`, `numbers` and `runs`.

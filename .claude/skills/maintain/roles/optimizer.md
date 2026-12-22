@@ -6,7 +6,7 @@ Optimise only what a measurement on real data shows is slow, and change no numbe
 
 1. **Measure the suite.** Run `uv run --frozen pytest --durations=15`. Note the slowest tests, and what library code they spend their time in.
 2. **Profile the paths that matter:**
-   - **Parsing:** `spark.collect` over the logs in `tests/fixtures/eventlogs/` (plain and zstd, rolling) and `examples/demo/logs/`, and over the larger private grids when they are present (`CLAUDE.local.md`).
+   - **Parsing:** `spark.collect` over the logs in `tests/fixtures/eventlogs/` (plain and zstd, rolling) and `examples/demo/logs/`, and over the larger private grids when they are present (the maintainer's private notes, see CLAUDE.md, say where).
    - **Deciding:** `model.decide` over the grid's 81 runs, which are in `benchmarks/results/dataproc-grid-n2.json`.
    - **Replaying:** `model.backtest` on that grid, and any private replays present.
 

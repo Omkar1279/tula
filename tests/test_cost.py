@@ -52,8 +52,8 @@ def test_worked_example_lifecycle():
         assert near(1 - model.cost(at(n), t, prices, STATED) / c0, saved, 2)
 
 
-def test_proposal_example_and_the_regression_fixture():
-    """Proposal §3.1: one unit per node-minute, a master priced like a worker; docs/model.md §4's 350 against 285."""
+def test_node_minute_example_and_the_regression_fixture():
+    """One unit per node-minute, a master priced like a worker; docs/model.md §4's 350 against 285."""
     unit = {**prices, "platform_fee_per_vcpu_hour": 0, "machines": {"u": {"vcpu": 1, "memory_gib": 1, "per_hour": 60}}}
     c, minutes = replace(six, instance_type="u"), lambda m: 60.0 * m
     now, forecast, trial = (model.cost(replace(c, workers=w), minutes(m), unit, WINDOW) for w, m in [(6, 72), (4, 85), (4, 89)])

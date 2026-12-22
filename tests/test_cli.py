@@ -93,7 +93,7 @@ def test_golden_cli_output_on_the_bundled_logs(tmp_path):
     golden("cli-bundled.txt", text)
 
 
-def test_golden_cli_output_on_research_15s_worked_example(tmp_path):
+def test_golden_cli_output_on_the_worker_count_analysis_worked_example(tmp_path):
     """The worker-count analysis §10's report, through the CLI, on the window and lifecycle bases, with an SLA no count meets and
     without one."""
     text = ""

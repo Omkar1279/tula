@@ -4,13 +4,13 @@ Run the commands from the repository root. Put every capture in a temporary dire
 
 ## Baseline
 
-1. **Copy the tree.** Copy the working tree, without `.git`, `.venv`, caches or the raw logs in `benchmarks/private/`, to compare against at the end.
+1. **Copy the tree.** Copy the working tree, without `.git`, `.venv`, caches or the private benchmarks' raw logs, to compare against at the end.
 2. **Record the metrics:** `wc -l src/tula/*.py`, `uvx radon cc -s -a src/tula`, `uvx ruff@0.17.8 check src tests benchmarks examples --statistics` and `uv run --frozen pytest -q --durations=10`.
 3. **Capture every output:**
    - `--help` for each command;
    - `tula --version`, and `sh examples/demo/run.sh` with its prediction ids, dates and temporary paths masked;
-   - when the private benchmarks are present, each capture that `CLAUDE.local.md` lists.
-4. **Protect the repository.** Copy `benchmarks/results/`, `benchmarks/private/results/` (when present) and `src/tula/data/` aside first, because the benchmarks overwrite them. Copy each output to the temporary directory. Restore the directories with a shell `trap`, even when a benchmark fails, and check that `git status` is unchanged.
+   - when the private benchmarks are present, each capture that the maintainer's private notes (see CLAUDE.md) list.
+4. **Protect the repository.** Copy `benchmarks/results/`, the private benchmarks' results (when present) and `src/tula/data/` aside first, because the benchmarks overwrite them. Copy each output to the temporary directory. Restore the directories with a shell `trap`, even when a benchmark fails, and check that `git status` is unchanged.
 
 ## Verify, after each batch
 
