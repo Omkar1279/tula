@@ -329,8 +329,8 @@ _gpu = lambda p: p.extensions.get("spark", {}).get("gpu", False)
 
 def basis(profiles: list[WorkloadProfile], job: str) -> list[WorkloadProfile]:
     """The job's complete runs at its latest config: every prediction for the job starts from these. CPU runs come
-    first, since a GPU run can't be forecast. So do runs with fixed executors: dynamic allocation starts executors as work arrives, which made a run 18% slower on
-    Dataproc in the saved benchmark grid."""
+    first, since a GPU run can't be forecast. So do runs with fixed executors: dynamic allocation starts executors as
+    work arrives, which made a run 18% slower on Dataproc in the saved benchmark grid."""
     runs = [p for p in profiles if p.job == job and p.completeness >= MIN_COMPLETENESS]
     if not runs:
         raise ValueError(f"no complete run of {job!r}; ingest its event logs first")
