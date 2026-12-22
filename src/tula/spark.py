@@ -149,6 +149,7 @@ _EVENTS = (
 )
 _decode = msgspec.json.Decoder(_EVENTS).decode
 _DATABRICKS = b'{"Event":"DBCEventLoggingListenerMetadata"'  # the first event of a Databricks log
+_TASK_END = b'{"Event":"SparkListenerTaskEnd"'
 _WANTED = tuple(b'{"Event":"%s"' % e.__struct_config__.tag.encode() for e in get_args(_EVENTS))
 # One row per successful task: run time, the Stage fields that are sums over tasks, then peak memory.
 _SUMS = (
@@ -224,7 +225,7 @@ def collect(files: list[Path], instance_type: str | None = None) -> WorkloadProf
     """Read one application's event log, given as its files in order, into a WorkloadProfile."""
     version, app, end, props, executors, running = "", None, None, {}, {}, set()
     open_stages, buffers, stages, intervals, problems, ids = {}, {}, [], [], [], {}
-    bad_times = undecodable = records = peak = failed_jobs = 0
+    bad_times = undecodable = records = peak = failed_jobs = lost_tasks = 0
     for line in _lines(files):
         if not line.startswith(_WANTED):
             if line.startswith(_DATABRICKS):
@@ -234,6 +235,7 @@ def collect(files: list[Path], instance_type: str | None = None) -> WorkloadProf
             ev = _decode(line)
         except msgspec.DecodeError:
             undecodable += 1
+            lost_tasks += line.startswith(_TASK_END)
             continue
         match ev:
             case TaskEnd() if ev.Task_End_Reason.Reason == "Success" and ev.Task_Metrics:
@@ -277,6 +279,11 @@ def collect(files: list[Path], instance_type: str | None = None) -> WorkloadProf
     planned = sum(s.tasks for s in stages if not s.failed) + sum(si.Number_of_Tasks for si in open_stages.values())
     done = sum(min(s.tasks_done, s.tasks) for s in stages if not s.failed)
     done += sum(len(buffers.get(k, ())) // _WIDTH for k in open_stages)  # tasks of stages that never completed
+    if end and lost_tasks and planned and not done:  # a log cut in its first task is a crash, not an old version
+        raise ValueError(
+            f"no task event could be read: Spark {version or '(version not logged)'} writes them without a metric Tula "
+            "needs. Tula supports logs from Spark 3.5 and 4"
+        )
     under_reported = records and 0 < input_bytes / records < MIN_BYTES_PER_RECORD
     for failed, message in [
         (end is None, "no application-end event: the application crashed or the log was cut short"),

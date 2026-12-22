@@ -206,6 +206,40 @@ def test_a_gpu_run_gets_no_worker_count(tmp_path, setting, gpu):
         model.two_number(p, p.config.workers)
 
 
+def test_a_log_with_no_readable_task_names_its_spark_version(tmp_path):
+    """Spark 1 and 2 wrote fewer task metrics. Every task failed to decode, and the message blamed lost events."""
+
+    def change(events):
+        events[0]["Spark Version"] = "2.2.3"
+        for e in events:
+            if e["Event"] == "SparkListenerTaskEnd":
+                del e["Task Metrics"]["Peak Execution Memory"]
+
+    with pytest.raises(ValueError, match=r"Spark 2\.2\.3 .* supports logs from Spark 3\.5 and 4"):
+        spark.collect([edited(tmp_path, change)])
+
+
+def test_a_run_whose_tasks_all_failed_is_not_an_old_version(tmp_path):
+    """An unreadable event of another kind doesn't make it one: it is stored, so that its trial counts as failed."""
+
+    def change(events):
+        del next(e for e in events if e["Event"] == "SparkListenerExecutorAdded")["Executor Info"]
+        for e in events:
+            if e["Event"] == "SparkListenerTaskEnd":
+                e["Task End Reason"] = {"Reason": "ExceptionFailure"}
+
+    assert spark.collect([edited(tmp_path, change)]).completeness == 0
+
+
+def test_a_log_cut_in_its_first_task_is_still_a_crash(tmp_path):
+    """It has to be stored, so that a trial which died at once counts as failed."""
+    log = log_file("fixture_shuffle").read_bytes()
+    cut = tmp_path / "cut"
+    cut.write_bytes(log[: log.index(b'{"Event":"SparkListenerTaskEnd"') + 200])
+    p = spark.collect([cut])
+    assert p.completeness == 0 and any("application-end" in x for x in p.problems)
+
+
 def test_a_retried_stage_is_complete(tmp_path):
     """A fetch failure fails attempt 0 of the join stage; attempt 1 reruns only the tasks it lost."""
     events = [json.loads(line) for line in log_file("fixture_shuffle").read_bytes().splitlines()]
