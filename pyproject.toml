@@ -28,3 +28,13 @@ build-backend = "hatchling.build"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 120
+
+[tool.ruff.lint.per-file-ignores]
+"{tests,benchmarks,examples}/**" = ["I001"]  # one group per line: `import json, math, re`
+"{tests,benchmarks}/**" = ["B023"]  # lambdas built and called within one loop iteration
+
+[tool.ruff.lint.flake8-bugbear]
+extend-immutable-calls = ["tula.model.Billing"]  # a NamedTuple, so safe as a default

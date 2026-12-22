@@ -1,6 +1,8 @@
-"""The cost engine (docs/model.md §4; the worker-count analysis §3.2, §3.6, §7.5 and §7.6): billing bases, their boundaries, the
-current and candidate cost, break-even runtime, savings and affordable slowdown, checked against the worker-count analysis's worked
-examples, the original worked example, exact arithmetic and floats. Runtimes here are inputs, never forecasts."""
+"""The cost engine (docs/model.md §4; the worker-count analysis §3.2, §3.6, §7.5 and §7.6): billing bases, their
+boundaries, the current and candidate cost, break-even runtime, savings and affordable slowdown, checked against the
+worker-count analysis's worked examples, the original worked example, exact arithmetic and floats. Runtimes here are
+inputs, never forecasts."""
+
 from fractions import Fraction
 
 import pytest
@@ -34,8 +36,15 @@ def test_worked_example_window():
     assert near(c0, 0.02058, 5) and c0 == model.current_cost([example], prices, WINDOW)
     for n, shown in {2: 105.5, 3: 79.1, 4: 63.3, 5: 52.7, 8: 35.2, 12: 24.3}.items():
         t_be = model.break_even(c0, at(n), prices, WINDOW)
-        assert near(t_be, shown, 1) and abs(t_be / T0 - 7 / (n + 1)) < 1e-12  # slowdown (N0 + 1)/(N + 1): no runtime model
-    for n, t, shown in [(2, 74.5, 0.01455), (3, 66.9, 0.01741), (4, 56.0, 0.01823), (5, 48.1, 0.01879), (8, 41.5, 0.02432)]:
+        # slowdown (N0 + 1)/(N + 1): no runtime model
+        assert near(t_be, shown, 1) and abs(t_be / T0 - 7 / (n + 1)) < 1e-12
+    for n, t, shown in [
+        (2, 74.5, 0.01455),
+        (3, 66.9, 0.01741),
+        (4, 56.0, 0.01823),
+        (5, 48.1, 0.01879),
+        (8, 41.5, 0.02432),
+    ]:
         assert costs_near(n, t, shown)
     assert near(1 - model.cost(at(2), 74.5, prices, WINDOW) / c0, 0.29, 2)  # level A: 29% saved
     assert near(1 - model.cost(at(4), 56.0, prices, WINDOW) / c0, 0.11, 2)  # the interim default: 11%
@@ -52,17 +61,21 @@ def test_worked_example_lifecycle():
         assert near(1 - model.cost(at(n), t, prices, STATED) / c0, saved, 2)
 
 
-def test_proposal_example_and_the_regression_fixture():
-    """Proposal §3.1: one unit per node-minute, a master priced like a worker; docs/model.md §4's 350 against 285."""
+def test_node_minute_example_and_the_regression_fixture():
+    """One unit per node-minute, a master priced like a worker; docs/model.md §4's 350 against 285."""
     unit = {**prices, "platform_fee_per_vcpu_hour": 0, "machines": {"u": {"vcpu": 1, "memory_gib": 1, "per_hour": 60}}}
     c, minutes = replace(six, instance_type="u"), lambda m: 60.0 * m
-    now, forecast, trial = (model.cost(replace(c, workers=w), minutes(m), unit, WINDOW) for w, m in [(6, 72), (4, 85), (4, 89)])
+    now, forecast, trial = (
+        model.cost(replace(c, workers=w), minutes(m), unit, WINDOW) for w, m in [(6, 72), (4, 85), (4, 89)]
+    )
     assert (now, forecast, trial) == pytest.approx((504, 425, 445), abs=1e-9)
     assert near(1 - forecast / now, 0.157, 3) and near(1 - trial / now, 0.117, 3) and trial - now == pytest.approx(-59)
     t_be = model.break_even(now, replace(c, workers=4), unit, WINDOW)
     assert t_be == pytest.approx(minutes(100.8)) and near(t_be / minutes(85) - 1, 0.186, 3)  # 504 / 5 nodes
     two = model.cost(replace(c, workers=2), minutes(95), unit, WINDOW)
-    assert model.cost(replace(c, workers=4), minutes(70), unit, WINDOW) == pytest.approx(350) and two == pytest.approx(285)
+    assert model.cost(replace(c, workers=4), minutes(70), unit, WINDOW) == pytest.approx(350) and two == pytest.approx(
+        285
+    )
 
 
 def test_billing_boundaries_minimum_and_no_rounding():
@@ -75,7 +88,8 @@ def test_billing_boundaries_minimum_and_no_rounding():
     assert model.cost(four, 1, prices, WINDOW) == r and model.cost(four, 30, prices, WINDOW) == r * 30
     # lifecycle: the minimum applies to the cluster's lifetime, runtime plus overhead
     short = model.Billing("lifecycle", overhead_s=20.0)
-    assert model.cost(four, 30, prices, short) == model.cost(four, 40, prices, short) == r * 60  # lifetime 50 s, then 60 s
+    # lifetime 50 s, then 60 s
+    assert model.cost(four, 30, prices, short) == model.cost(four, 40, prices, short) == r * 60
     assert model.cost(four, 41, prices, short) == r * 61
     assert model.cost(four, 30, prices, model.Billing("lifecycle", overhead_s=0.0)) == r * 60  # zero overhead, stated
     assert model.cost(four, 0, prices, STATED) == r * 275  # the overhead alone is past the minimum
@@ -84,9 +98,12 @@ def test_billing_boundaries_minimum_and_no_rounding():
 
 
 def test_billing_states_what_its_basis_needs():
-    for b, why in [(model.Billing("lifecycle"), "needs the cluster's overhead_s"),
-                   (model.Billing("window", overhead_s=275.0), "no other takes one"),
-                   (model.Billing("lifecycle", overhead_s=-1.0), "negative"), (model.Billing("hourly"), "unknown")]:
+    for b, why in [
+        (model.Billing("lifecycle"), "needs the cluster's overhead_s"),
+        (model.Billing("window", overhead_s=275.0), "no other takes one"),
+        (model.Billing("lifecycle", overhead_s=-1.0), "negative"),
+        (model.Billing("hourly"), "unknown"),
+    ]:
         with pytest.raises(ValueError, match=why):
             model.cost(four, 60, prices, b)
         with pytest.raises(ValueError, match=why):
@@ -102,15 +119,28 @@ def test_unpriced_types_and_the_master():
     assert model.cost(four, 3600, prices, big) == pytest.approx(4 * NODE + 0.776944 + 16 * 0.01, rel=1e-15)
 
 
-@pytest.mark.parametrize("b", [model.Billing("window"), model.Billing("window+min"),
-                               model.Billing("lifecycle", overhead_s=Fraction(275)),
-                               model.Billing("lifecycle", overhead_s=Fraction(20))])
+@pytest.mark.parametrize(
+    "b",
+    [
+        model.Billing("window"),
+        model.Billing("window+min"),
+        model.Billing("lifecycle", overhead_s=Fraction(275)),
+        model.Billing("lifecycle", overhead_s=Fraction(20)),
+    ],
+)
 def test_break_even_exactly(b):
     """In exact fractions, through the same code: the cost at T_be is C0, a rational epsilon either side is cheaper or
-    dearer, and T_be is the closed form ((N0 + r)(T0 + overhead) / (N + r)) − overhead, with r = master / worker price."""
-    q = {**prices, "minimum_seconds": Fraction(60), "platform_fee_per_vcpu_hour": Fraction(1, 100),
-         "machines": {"n2-standard-4": {"vcpu": 4, "memory_gib": 16, "per_hour": Fraction("0.194236")},
-                      "n2-standard-16": {"vcpu": 16, "memory_gib": 64, "per_hour": Fraction("0.776944")}}}
+    dearer, and T_be is the closed form ((N0 + r)(T0 + overhead) / (N + r)) − overhead, with r = master / worker
+    price."""
+    q = {
+        **prices,
+        "minimum_seconds": Fraction(60),
+        "platform_fee_per_vcpu_hour": Fraction(1, 100),
+        "machines": {
+            "n2-standard-4": {"vcpu": 4, "memory_gib": 16, "per_hour": Fraction("0.194236")},
+            "n2-standard-16": {"vcpu": 16, "memory_gib": 64, "per_hour": Fraction("0.776944")},
+        },
+    }
     b = b._replace(master="n2-standard-16")
     r = (Fraction("0.776944") + Fraction(16, 100)) / (Fraction("0.194236") + Fraction(4, 100))
     eps, ovh = Fraction(1, 10**9), b.overhead_s or 0
@@ -132,7 +162,9 @@ def test_break_even_in_floats():
         c0 = model.cost(six, T0, prices, b)
         for n in (2, 3, 4, 5):
             t_be = model.break_even(c0, at(n), prices, b)
-            assert model.cost(at(n), t_be * (1 - 1e-9), prices, b) < c0 < model.cost(at(n), t_be * (1 + 1e-9), prices, b)
+            assert (
+                model.cost(at(n), t_be * (1 - 1e-9), prices, b) < c0 < model.cost(at(n), t_be * (1 + 1e-9), prices, b)
+            )
             assert model.cost(at(n), t_be, prices, b) == pytest.approx(c0, rel=1e-14)
     quick = model.cost(six, 30.0, prices)  # a 30 s run billed at the 60 s minimum: 7 nodes x 60 s
     assert model.break_even(quick, at(8), prices) is None  # 9 nodes x 60 s cost more, at any runtime
@@ -140,17 +172,28 @@ def test_break_even_in_floats():
 
 
 def test_meeting_the_deadline_can_lose_money():
-    """Each count below meets its runtime limit and costs more than now: the deadline and the saving are separate checks."""
+    """Each count below meets its runtime limit and costs more than now: the deadline and the saving are separate
+    checks."""
     c0 = model.cost(six, T0, prices, WINDOW)
-    assert 41.5 <= 85 and 41.5 > model.break_even(c0, at(8), prices, WINDOW) and costs_near(8, 41.5, 0.02432)  # +18%
+    eight, sla = 41.5, 85  # the worker-count analysis §10: 8 workers' point estimate meets --sla 85s
+    # It meets the SLA past break-even: 18% dearer than now.
+    assert eight <= sla and eight > model.break_even(c0, at(8), prices, WINDOW) and costs_near(8, eight, 0.02432)
     assert model.break_even(model.cost(six, T0, prices, STATED), at(8), prices, STATED) is None  # lifecycle: never
-    assert 39.3 <= 40 < T0 and costs_near(10, 39.3, 0.02814) and near(model.cost(at(10), 39.3, prices, WINDOW) / c0 - 1, 0.37, 2)
+    # the worker-count analysis §10: only 10 workers meet --sla 40s, which the current count misses
+    ten, tight = 39.3, 40
+    assert (
+        ten <= tight < T0
+        and costs_near(10, ten, 0.02814)
+        and near(model.cost(at(10), ten, prices, WINDOW) / c0 - 1, 0.37, 2)
+    )
     loose = model.cost(replace(four, workers=2), 210 * 60, prices, WINDOW) / model.cost(four, 70 * 60, prices, WINDOW)
     assert loose == pytest.approx(630 / 350)  # 2 workers at 3x the time: 630 node-minutes against 350
     # A guarded runtime: five workers save at the point estimate, 48.1 s, and lose at the range end with the shuffle
     # preset, 49.5 s x 1.283, which still meets 85 s. The margin protects the deadline, not the saving.
     guarded, t_be = 49.5 * 1.283, model.break_even(c0, at(5), prices, WINDOW)
-    assert 48.1 < t_be < guarded <= 85 and model.cost(at(5), guarded, prices, WINDOW) > c0 > model.cost(at(5), 48.1, prices, WINDOW)
+    assert 48.1 < t_be < guarded <= 85 and model.cost(at(5), guarded, prices, WINDOW) > c0 > model.cost(
+        at(5), 48.1, prices, WINDOW
+    )
 
 
 def test_current_cost_is_the_median_run_cost_for_the_decision_and_the_cli():

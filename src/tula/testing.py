@@ -1,4 +1,5 @@
 """Contract checks for plugin authors (the plugin contract): call them from the plugin's own tests."""
+
 from pathlib import Path
 
 import msgspec

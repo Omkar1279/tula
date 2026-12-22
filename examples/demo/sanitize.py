@@ -9,8 +9,9 @@ same WorkloadProfile from the result as from the raw log, so nothing the estimat
 
     uv run python examples/demo/sanitize.py RAW_LOG OUTPUT_FILE
 
-RAW_LOG is a plain, zstd or rolling (eventlog_v2_*) log. The published demo logs were sanitized from separately stored benchmark event logs.
-"""
+RAW_LOG is a plain, zstd or rolling (eventlog_v2_*) log. The published demo logs were sanitized from separately stored
+benchmark event logs."""
+
 import json
 import sys
 from pathlib import Path
@@ -18,18 +19,35 @@ from pathlib import Path
 from tula import spark
 
 SETTINGS = {  # every Spark setting tula.spark reads; the rest can hold hosts, paths, buckets and secrets
-    "spark.dynamicAllocation.enabled", "spark.executor.memory", "spark.executor.memoryOverhead",
-    "spark.executor.memoryOverheadFactor", "spark.memory.fraction", "spark.sql.adaptive.enabled",
-    "spark.sql.adaptive.advisoryPartitionSizeInBytes", "spark.sql.adaptive.coalescePartitions.enabled",
-    "spark.sql.adaptive.coalescePartitions.minPartitionSize", "spark.sql.adaptive.coalescePartitions.parallelismFirst",
-    "spark.sql.files.maxPartitionBytes", "spark.sql.files.openCostInBytes", "spark.sql.shuffle.partitions"}
+    "spark.dynamicAllocation.enabled",
+    "spark.executor.memory",
+    "spark.executor.memoryOverhead",
+    "spark.executor.memoryOverheadFactor",
+    "spark.memory.fraction",
+    "spark.sql.adaptive.enabled",
+    "spark.sql.adaptive.advisoryPartitionSizeInBytes",
+    "spark.sql.adaptive.coalescePartitions.enabled",
+    "spark.sql.adaptive.coalescePartitions.minPartitionSize",
+    "spark.sql.adaptive.coalescePartitions.parallelismFirst",
+    "spark.sql.files.maxPartitionBytes",
+    "spark.sql.files.openCostInBytes",
+    "spark.sql.shuffle.partitions",
+}
 STAGE = {"Stage ID", "Stage Attempt ID", "Number of Tasks", "Parent IDs", "Submission Time", "Completion Time"}
-METRICS = {"Executor Run Time": None, "Executor CPU Time": None, "JVM GC Time": None, "Peak Execution Memory": None,
-           "Memory Bytes Spilled": None, "Disk Bytes Spilled": None,
-           "Shuffle Read Metrics": {"Fetch Wait Time", "Remote Bytes Read", "Local Bytes Read"},
-           "Shuffle Write Metrics": {"Shuffle Bytes Written"}, "Input Metrics": {"Bytes Read", "Records Read"},
-           "Output Metrics": {"Bytes Written"}}
-KEEP = {  # event type -> the fields kept: a set keeps values whole; a dict reduces each value by its own spec (None: whole)
+METRICS = {
+    "Executor Run Time": None,
+    "Executor CPU Time": None,
+    "JVM GC Time": None,
+    "Peak Execution Memory": None,
+    "Memory Bytes Spilled": None,
+    "Disk Bytes Spilled": None,
+    "Shuffle Read Metrics": {"Fetch Wait Time", "Remote Bytes Read", "Local Bytes Read"},
+    "Shuffle Write Metrics": {"Shuffle Bytes Written"},
+    "Input Metrics": {"Bytes Read", "Records Read"},
+    "Output Metrics": {"Bytes Written"},
+}
+# Event type -> the fields kept: a set keeps values whole; a dict reduces each value by its own spec (None: whole).
+KEEP = {
     "SparkListenerLogStart": {"Spark Version"},
     "SparkListenerApplicationStart": {"App Name", "App ID", "Timestamp"},
     "SparkListenerApplicationEnd": {"Timestamp"},
@@ -38,8 +56,14 @@ KEEP = {  # event type -> the fields kept: a set keeps values whole; a dict redu
     "SparkListenerExecutorRemoved": {"Timestamp", "Executor ID"},
     "SparkListenerStageSubmitted": {"Stage Info": STAGE},
     "SparkListenerStageCompleted": {"Stage Info": STAGE},
-    "SparkListenerTaskEnd": {"Stage ID": None, "Stage Attempt ID": None, "Task End Reason": {"Reason"},
-                             "Task Info": {"Launch Time", "Finish Time", "Executor ID"}, "Task Metrics": METRICS}}
+    "SparkListenerTaskEnd": {
+        "Stage ID": None,
+        "Stage Attempt ID": None,
+        "Task End Reason": {"Reason"},
+        "Task Info": {"Launch Time", "Finish Time", "Executor ID"},
+        "Task Metrics": METRICS,
+    },
+}
 _WANTED = tuple(b'{"Event":"%s"' % event.encode() for event in KEEP)
 
 
@@ -54,8 +78,13 @@ def sanitize(files: list[Path]) -> list[str]:
         if not line.startswith(_WANTED):
             continue
         event = json.loads(line)
-        if event.get("Stage Info", {}).get("Failure Reason") or event.get("Task End Reason", {}).get("Reason", "Success") != "Success":
-            raise ValueError("a failed stage or task: its reason is dropped, which would hide the failure; pick a clean run")
+        if (
+            event.get("Stage Info", {}).get("Failure Reason")
+            or event.get("Task End Reason", {}).get("Reason", "Success") != "Success"
+        ):
+            raise ValueError(
+                "a failed stage or task: its reason is dropped, which would hide the failure; pick a clean run"
+            )
         event = {"Event": event["Event"], **keep(event, KEEP[event["Event"]])}
         if info := event.get("Executor Info"):
             info["Host"] = hosts.setdefault(info["Host"], f"worker-{len(hosts) + 1}")
@@ -72,4 +101,7 @@ if __name__ == "__main__":
     if spark.collect([out]) != spark.collect(files):
         out.unlink()
         sys.exit(f"{raw}: Tula reads a different profile from the sanitized log; nothing written")
-    print(f"{out}: {len(text.splitlines())} events, {len(text.encode())} bytes; Tula reads the same profile as from {raw.name}")
+    print(
+        f"{out}: {len(text.splitlines())} events, {len(text.encode())} bytes; Tula reads the same profile as from "
+        f"{raw.name}"
+    )

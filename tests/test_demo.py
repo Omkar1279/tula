@@ -1,6 +1,7 @@
-"""The offline demo, examples/demo: its two logs are Dataproc grid runs holding only what Tula reads; replaying the trial
-moves its clock and nothing else; and its README's commands run the whole workflow through the public CLI, twice, without
-touching another history. Golden transcript: set TULA_REGEN=1 after a deliberate change and review the diff."""
+"""The offline demo, examples/demo: its two logs are Dataproc grid runs holding only what Tula reads; replaying the
+trial moves its clock and nothing else; and its README's commands run the whole workflow through the public CLI, twice,
+without touching another history. Golden transcript: set TULA_REGEN=1 after a deliberate change and review the diff."""
+
 import contextlib, hashlib, io, json, os, re, runpy, shutil
 from pathlib import Path
 
@@ -14,8 +15,12 @@ from tula.schema import WorkloadProfile
 
 ROOT = Path(__file__).parents[1]
 DEMO, EXPECTED = ROOT / "examples/demo", ROOT / "tests/fixtures/expected"
-GRID = {p.app_id: p for p in msgspec.json.decode((ROOT / "benchmarks/results/dataproc-grid-n2.json").read_bytes(),
-                                                 type=list[WorkloadProfile])}
+GRID = {
+    p.app_id: p
+    for p in msgspec.json.decode(
+        (ROOT / "benchmarks/results/dataproc-grid-n2.json").read_bytes(), type=list[WorkloadProfile]
+    )
+}
 LOGS = sorted(DEMO.glob("logs/*/application_*"))
 KEEP = runpy.run_path(str(DEMO / "sanitize.py"))["KEEP"]
 TIMES = runpy.run_path(str(DEMO / "replay_trial.py"))["TIMES"]
@@ -32,7 +37,9 @@ def test_the_demo_logs_are_the_grid_runs_tula_measured():
 
 def within(value, spec) -> bool:
     """Every key of value is one spec names, at every depth."""
-    return all(k in spec and (not isinstance(spec, dict) or not spec[k] or within(v, spec[k])) for k, v in value.items())
+    return all(
+        k in spec and (not isinstance(spec, dict) or not spec[k] or within(v, spec[k])) for k, v in value.items()
+    )
 
 
 def strings(value):
@@ -48,18 +55,23 @@ def test_the_demo_logs_hold_only_what_tula_reads():
     an event name, the Spark version, the job, an id, an anonymous host, a task's success or a setting's value."""
     for log in LOGS:
         text = log.read_text()
-        assert not re.search(r"\d{1,3}(\.\d{1,3}){3}|://|\.internal|/home/|/Users/|@|User|SELECT|[Pp]assword|[Ss]ecret", text)
+        assert not re.search(
+            r"\d{1,3}(\.\d{1,3}){3}|://|\.internal|/home/|/Users/|@|User|SELECT|[Pp]assword|[Ss]ecret", text
+        )
         for line in text.splitlines():
             event = json.loads(line)
             name, *rest = event.items()
             assert name[0] == "Event" and within(dict(rest), KEEP[event["Event"]])
             settings = event.get("Spark Properties", {})
             free = set(strings(event)) - {event["Event"]} - set(settings.values())
-            assert all(re.fullmatch(r"4\.0\.0|grid_shuffle|application_\d+_\d{4}|\d+|worker-\d+|Success", s) for s in free)
+            assert all(
+                re.fullmatch(r"4\.0\.0|grid_shuffle|application_\d+_\d{4}|\d+|worker-\d+|Success", s) for s in free
+            )
 
 
 def demo_copy(tmp_path) -> Path:
-    """examples/demo copied under a folder that holds someone's own tula.toml and tula.db, which no demo step may touch."""
+    """examples/demo copied under a folder that holds someone's own tula.toml and tula.db, which no demo step may
+    touch."""
     shutil.copytree(DEMO, tmp_path / "examples/demo", ignore=shutil.ignore_patterns("work", "*.db", "__pycache__"))
     (tmp_path / "tula.toml").write_text('db = "tula.db"\nbilling = "lifecycle"\ncluster_overhead_s = 99\n')
     (tmp_path / "tula.db").write_bytes(b"someone's own history")
@@ -95,7 +107,12 @@ def untimed(event: dict) -> tuple[dict, list]:
     times = []
 
     def strip(value):
-        return {k: times.append(v) if k in TIMES else strip(v) for k, v in value.items()} if isinstance(value, dict) else value
+        return (
+            {k: times.append(v) if k in TIMES else strip(v) for k, v in value.items()}
+            if isinstance(value, dict)
+            else value
+        )
+
     return strip(event), times
 
 
@@ -103,10 +120,16 @@ def sha(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-STEPS = [["ingest", "logs/baseline", "--db", "demo.db"], ["recommend", "grid_shuffle", "--db", "demo.db"],
-         ["recommend", "grid_shuffle", "--sla", "2m", "--dry-run", "--db", "demo.db"],
-         ["accuracy", "--db", "demo.db"], "replay", ["ingest", "work/trial", "--db", "demo.db"],
-         ["accuracy", "grid_shuffle", "--db", "demo.db"], ["recommend", "grid_shuffle", "--dry-run", "--db", "demo.db"]]
+STEPS = [
+    ["ingest", "logs/baseline", "--db", "demo.db"],
+    ["recommend", "grid_shuffle", "--db", "demo.db"],
+    ["recommend", "grid_shuffle", "--sla", "2m", "--dry-run", "--db", "demo.db"],
+    ["accuracy", "--db", "demo.db"],
+    "replay",
+    ["ingest", "work/trial", "--db", "demo.db"],
+    ["accuracy", "grid_shuffle", "--db", "demo.db"],
+    ["recommend", "grid_shuffle", "--dry-run", "--db", "demo.db"],
+]
 
 
 def transcript(demo: Path) -> str:
@@ -137,7 +160,11 @@ def test_the_demo_runs_twice_from_its_readme_without_touching_another_history(tm
     first = transcript(demo)
     (demo / "demo.db").unlink()
     assert transcript(demo) == first
-    assert {p: sha(p) for p in mine} == mine and sorted(x.name for x in tmp_path.iterdir()) == ["examples", "tula.db", "tula.toml"]
+    assert {p: sha(p) for p in mine} == mine and sorted(x.name for x in tmp_path.iterdir()) == [
+        "examples",
+        "tula.db",
+        "tula.toml",
+    ]
     path = EXPECTED / "demo.txt"
     if os.environ.get("TULA_REGEN"):
         path.write_text(first)
