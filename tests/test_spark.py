@@ -11,7 +11,7 @@ import zstandard
 from msgspec.structs import replace
 from typer.testing import CliRunner
 
-from tula import spark, store
+from tula import model, spark, store
 from tula.cli import app
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -26,6 +26,28 @@ def profiles(version: str) -> dict:
 
 def log_file(job: str) -> Path:  # the Spark 3.5 log, a single plain file, of one fixture job
     return next(f for f in (LOGS / "spark35").iterdir() if spark.collect([f]).job == job)
+
+
+def edited(folder: Path, change, job="fixture_shuffle") -> Path:
+    """A copy of a fixture job's log with its list of events changed in place by `change`."""
+    events = [json.loads(line) for line in log_file(job).read_bytes().splitlines()]
+    change(events)
+    path = folder / "edited"
+    path.write_text("\n".join(json.dumps(e, separators=(",", ":")) for e in events))
+    return path
+
+
+def add_jobs(events, *results):
+    """Add job-end events, which the sanitized fixtures leave out, before the application's end."""
+    error = {"Exception": {"Message": "Job aborted: SELECT secret", "Stack Trace": []}}
+    events[-1:-1] = [
+        {"Event": "SparkListenerJobEnd", "Job ID": i, "Job Result": {"Result": r} | (error if r == "JobFailed" else {})}
+        for i, r in enumerate(results)
+    ]
+
+
+def abort(events):
+    add_jobs(events, "JobSucceeded", "JobFailed")
 
 
 @pytest.mark.parametrize("version", ["spark35", "spark4"])
@@ -94,6 +116,29 @@ def test_cut_logs_score_lower(tmp_path):
     cut.write_bytes(b"".join(lines)[: len(b"".join(lines)) // 2])
     p = spark.collect([cut])
     assert p.completeness == 0 and any("application-end" in x for x in p.problems)
+
+
+def test_a_run_with_a_failed_spark_job_is_never_a_baseline(tmp_path):
+    """Spark writes its application-end event after an abort too, so every task it planned can be there."""
+    fine = spark.collect([edited(tmp_path, lambda events: add_jobs(events, "JobSucceeded"))])
+    assert fine.completeness == 1 and not fine.problems
+    p = spark.collect([edited(tmp_path, abort)])
+    assert p.completeness == 0
+    assert [x for x in p.problems if "Spark job" in x] == [
+        "1 Spark job(s) failed: the application aborted, or went on without their results"
+    ]
+    assert "secret" not in str(p)
+    with pytest.raises(ValueError, match="no complete run"):
+        model.basis([p], p.job)
+
+
+def test_an_aborted_trial_is_a_failed_trial(tmp_path):
+    """An abort ends early, so its runtime would look fast and cheap."""
+    p = replace(spark.collect([edited(tmp_path, abort)]), started_at="2999-01-01T00:00:00+00:00")
+    db = store.connect(tmp_path / "tula.db")
+    store.add_prediction(db, p.job, "recommend", p.config, ["x"], 1e9, 60.0, 80.0, 0.02, 0.03, {})
+    store.add_run(db, p)
+    assert db.execute("SELECT status, actual_runtime_s FROM predictions").fetchall() == [("failed", None)]
 
 
 def test_a_retried_stage_is_complete(tmp_path):

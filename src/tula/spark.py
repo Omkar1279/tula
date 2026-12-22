@@ -118,6 +118,14 @@ class StageCompleted(_Event, tag="SparkListenerStageCompleted"):
     Stage_Info: StageInfo
 
 
+class JobResult(_S):
+    Result: str
+
+
+class JobEnd(_Event, tag="SparkListenerJobEnd"):
+    Job_Result: JobResult
+
+
 class TaskEnd(_Event, tag="SparkListenerTaskEnd"):
     Stage_ID: int
     Stage_Attempt_ID: int
@@ -135,6 +143,7 @@ _EVENTS = (
     | ExecutorRemoved
     | StageSubmitted
     | StageCompleted
+    | JobEnd
     | TaskEnd
 )
 _decode = msgspec.json.Decoder(_EVENTS).decode
@@ -213,7 +222,7 @@ def collect(files: list[Path], instance_type: str | None = None) -> WorkloadProf
     """Read one application's event log, given as its files in order, into a WorkloadProfile."""
     version, app, end, props, executors, running = "", None, None, {}, {}, set()
     open_stages, buffers, stages, intervals, problems, ids = {}, {}, [], [], [], {}
-    bad_times = undecodable = records = peak = 0
+    bad_times = undecodable = records = peak = failed_jobs = 0
     for line in _lines(files):
         if not line.startswith(_WANTED):
             continue
@@ -240,6 +249,8 @@ def collect(files: list[Path], instance_type: str | None = None) -> WorkloadProf
                 bad_times += si.Completion_Time < si.Submission_Time
                 if si.Failure_Reason:
                     problems.append(f"stage {stages[-1].id} failed: {si.Failure_Reason.splitlines()[0][:120]}")
+            case JobEnd():
+                failed_jobs += ev.Job_Result.Result != "JobSucceeded"
             case ExecutorAdded():  # dynamic allocation adds and removes executors: keep the most running at once
                 executors[ev.Executor_ID] = ev.Executor_Info
                 running.add(ev.Executor_ID)
@@ -265,6 +276,10 @@ def collect(files: list[Path], instance_type: str | None = None) -> WorkloadProf
     under_reported = records and 0 < input_bytes / records < MIN_BYTES_PER_RECORD
     for failed, message in [
         (end is None, "no application-end event: the application crashed or the log was cut short"),
+        (
+            failed_jobs,
+            f"{failed_jobs} Spark job(s) failed: the application aborted, or went on without their results",
+        ),
         (open_stages, f"{len(open_stages)} stage(s) never completed"),
         (done < planned, f"{planned - done} of {planned} tasks missing: events dropped from the listener queue?"),
         (bad_times, f"{bad_times} task or stage end time(s) before the start time"),
@@ -287,7 +302,8 @@ def collect(files: list[Path], instance_type: str | None = None) -> WorkloadProf
         engine_version=version,
         started_at=datetime.fromtimestamp(app.Timestamp / 1e3, UTC).isoformat(timespec="seconds"),
         runtime_s=(last - app.Timestamp) / 1e3,
-        completeness=(done / planned if planned else 1.0) if end else 0.0,
+        # An aborted application still logs its end, and a short runtime that would pass for a fast one.
+        completeness=(done / planned if planned else 1.0) if end and not failed_jobs else 0.0,
         uncovered_s=_uncovered(app.Timestamp, last, intervals),
         problems=problems,
         config=_config(props, executors, peak, instance_type),
