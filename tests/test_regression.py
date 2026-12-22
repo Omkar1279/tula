@@ -1,5 +1,6 @@
 """Regression guard (docs/model.md §7): the replay backtest on the committed local grid must not get worse for any job and
 kind of change. Raise a number here only after a deliberate model change, and say why in the commit."""
+
 import collections
 from pathlib import Path
 
@@ -11,10 +12,18 @@ from tula.schema import WorkloadProfile
 
 GRID = Path(__file__).parents[1] / "benchmarks/results/local-grid-m5.json"
 LIMITS = {  # mean absolute percentage error on Dec 18, 2026, plus one point
-    ("grid_narrow", "same config"): 16.2, ("grid_narrow", "partition size"): 21.6, ("grid_narrow", "cores"): 18.7,
-    ("grid_narrow", "both"): 21.2, ("grid_shuffle", "same config"): 18.1, ("grid_shuffle", "partition size"): 25.0,
-    ("grid_shuffle", "cores"): 23.3, ("grid_shuffle", "both"): 25.9, ("grid_skewed", "same config"): 12.5,
-    ("grid_skewed", "partition size"): 12.0, ("grid_skewed", "cores"): 13.5, ("grid_skewed", "both"): 13.7,
+    ("grid_narrow", "same config"): 16.2,
+    ("grid_narrow", "partition size"): 21.6,
+    ("grid_narrow", "cores"): 18.7,
+    ("grid_narrow", "both"): 21.2,
+    ("grid_shuffle", "same config"): 18.1,
+    ("grid_shuffle", "partition size"): 25.0,
+    ("grid_shuffle", "cores"): 23.3,
+    ("grid_shuffle", "both"): 25.9,
+    ("grid_skewed", "same config"): 12.5,
+    ("grid_skewed", "partition size"): 12.0,
+    ("grid_skewed", "cores"): 13.5,
+    ("grid_skewed", "both"): 13.7,
 }
 
 

@@ -51,6 +51,7 @@ uv run --frozen pytest tests/test_decide.py -k <name>  # one test
 sh examples/demo/run.sh                                # the offline demo, as CI runs it
 uv pip install --python .venv/bin/python --no-deps -e examples/plugin-template && .venv/bin/python -m pytest -q examples/plugin-template   # CI's plugin-contract step; uv sync removes the install
 uvx ruff@0.17.8 check src tests benchmarks examples    # must report nothing
+uvx ruff@0.17.8 format --check src tests benchmarks examples   # must report nothing; drop --check to format
 uv build                                               # wheel and sdist into dist/
 uv run --frozen tula ingest <logs> --instance-type <type>
 uv run --frozen tula recommend <job> --sla 2m [--dry-run] [--explain]

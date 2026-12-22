@@ -1,6 +1,7 @@
 """The worker-count decision (docs/model.md §3-§5): its boundaries, one decision path for the CLI, the library and the
 benchmark replays (the replay analysis), the calibration rank, trial accounting, and the n2 grid's measured forecast gap toward
 fewer workers, which crosses clusters (the cross-cluster worker-count comparison)."""
+
 import json, math, random, re
 from fractions import Fraction
 from pathlib import Path
@@ -20,8 +21,14 @@ from test_spark import profiles
 MB, MINUTE, SHUFFLE_BOUND = 2**20, 60.0, 0.249  # the bundled shuffle-heavy bound, the docs' illustrative multiplier
 prices = model.data("prices/gcp-us-central1")
 p = profiles("spark35")["fixture_shuffle"]
-four = replace(p.config, instance_type="n2-standard-4", workers=4, executors_per_node=2, cores_per_executor=2,
-               executor_memory_gib=5.8193359375)
+four = replace(
+    p.config,
+    instance_type="n2-standard-4",
+    workers=4,
+    executors_per_node=2,
+    cores_per_executor=2,
+    executor_memory_gib=5.8193359375,
+)
 two = replace(four, workers=2)
 GRID = Path(__file__).parents[1] / "benchmarks/results/dataproc-grid-n2.json"
 REPLAY = Path(__file__).parents[1] / "benchmarks/results/regret-n2.json"
@@ -36,16 +43,20 @@ def basis(config=four, minutes=70.0, repeats=1):
 def decide(runs, allowed, sla, fixed_forecast, **options):
     """model.decide with a set forecast and margin."""
     forecast, margin = fixed_forecast
-    return model.decide(runs, allowed, sla, prices, model.data("constants"), forecast=forecast, margin=margin, **options)
+    return model.decide(
+        runs, allowed, sla, prices, model.data("constants"), forecast=forecast, margin=margin, **options
+    )
 
 
 def fixed(p50_minutes: dict, bound=SHUFFLE_BOUND, seen=None):
     """A forecast with set runtimes (minutes, by worker count) and no range, and the margin e^bound − 1, the
     illustrative multiplier; records the configs it was asked."""
+
     def forecast(c):
         if seen is not None:
             seen.append(c)
         return model.Range(*[p50_minutes[c.workers] * MINUTE] * 3)
+
     return forecast, math.exp(bound) - 1
 
 
@@ -67,18 +78,23 @@ def test_two_workers_cheaper_but_forecast_to_miss_the_deadline():
 
 def test_four_workers_justified_by_the_guarded_runtime():
     """From six: two workers' guarded runtime is over the SLA, four's is inside it, so four is the count to test."""
-    verdict, workers, _, _, rows, _ = decide(basis(replace(four, workers=6), 60), [2, 4, 6], 120 * MINUTE,
-                                          fixed({6: 60, 4: 80, 2: 100}))
+    verdict, workers, _, _, rows, _ = decide(
+        basis(replace(four, workers=6), 60), [2, 4, 6], 120 * MINUTE, fixed({6: 60, 4: 80, 2: 100})
+    )
     assert (verdict, workers) == ("test", 4)
-    assert [(r["workers"], r["reason"], r["rank"]) for r in rows] == \
-        [(6, "current count", None), (4, "", 1), (2, "guarded runtime over the SLA", None)]
+    assert [(r["workers"], r["reason"], r["rank"]) for r in rows] == [
+        (6, "current count", None),
+        (4, "", 1),
+        (2, "guarded runtime over the SLA", None),
+    ]
 
 
 def test_no_cheaper_count_is_pruned_before_it_is_priced():
     """Every allowed count gets a forecast and a trace row; the cheapest feasible smaller one wins. A larger count is
     priced as analysis and never tested (the worker-count analysis §7.7); before step 4 it had no row."""
-    verdict, workers, _, _, rows, _ = decide(basis(replace(four, workers=6), 60), [2, 4, 6, 8], 120 * MINUTE,
-                                             fixed({8: 50, 6: 60, 4: 70, 2: 80}))
+    verdict, workers, _, _, rows, _ = decide(
+        basis(replace(four, workers=6), 60), [2, 4, 6, 8], 120 * MINUTE, fixed({8: 50, 6: 60, 4: 70, 2: 80})
+    )
     assert (verdict, workers) == ("test", 2) and [r["workers"] for r in rows] == [8, 6, 4, 2]
     assert [r["rank"] for r in rows] == [None, None, 2, 1] and rows[0]["reason"] == "no cheaper than the baseline"
 
@@ -86,10 +102,18 @@ def test_no_cheaper_count_is_pruned_before_it_is_priced():
 def test_a_candidate_that_outgrows_task_memory_is_rejected():
     """AQE keeps about a partition per core: half the slots doubles each shuffle task, past 80% of its memory."""
     per_task = (four.executor_memory_gib * 2**30 - 300 * MB) * 0.6 / 2
-    stage = replace(next(s for s in p.stages if s.shuffle_read_bytes), tasks_done=32, shuffle_read_bytes=2**30,
-                    peak_memory_max_bytes=0.5 * per_task, spill_disk_bytes=0.0, size_deciles=[1.0] * 11)
-    heavy = [replace(r, stages=[stage], extensions={"spark": {"coalesce": True, "parallelism_first": True}}) for r in
-             basis(replace(four, workers=8, shuffle_partition_bytes=64 * MB))]
+    stage = replace(
+        next(s for s in p.stages if s.shuffle_read_bytes),
+        tasks_done=32,
+        shuffle_read_bytes=2**30,
+        peak_memory_max_bytes=0.5 * per_task,
+        spill_disk_bytes=0.0,
+        size_deciles=[1.0] * 11,
+    )
+    heavy = [
+        replace(r, stages=[stage], extensions={"spark": {"coalesce": True, "parallelism_first": True}})
+        for r in basis(replace(four, workers=8, shuffle_partition_bytes=64 * MB))
+    ]
     verdict, workers, _, _, rows, _ = decide(heavy, [4, 8], 120 * MINUTE, fixed({8: 30, 4: 40}))
     assert (verdict, workers) == ("keep", 8) and rows[-1]["reason"] == "task memory"
 
@@ -102,8 +126,7 @@ def test_the_deadline_equal_to_the_guarded_runtime_passes_and_one_second_over_fa
 
 def test_no_feasible_count_keeps_a_viable_current_one_and_refuses_otherwise():
     assert decide(basis(), [2, 4], 75 * MINUTE, fixed({4: 70, 2: 100}, bound=0.0))[:2] == ("keep", 4)
-    assert decide(basis(), [2, 4], 60 * MINUTE, fixed({4: 70, 2: 100}))[:2] == \
-        ("no supported downsizing decision", 4)
+    assert decide(basis(), [2, 4], 60 * MINUTE, fixed({4: 70, 2: 100}))[:2] == ("no supported downsizing decision", 4)
 
 
 def test_a_count_no_cheaper_than_the_baseline_is_rejected():
@@ -115,7 +138,9 @@ def test_a_count_no_cheaper_than_the_baseline_is_rejected():
 def test_only_the_worker_count_changes():
     seen = []
     decide(basis(replace(four, workers=6)), [2, 4, 6], 120 * MINUTE, fixed({6: 60, 4: 70, 2: 80}, seen=seen))
-    assert [c.workers for c in seen] == [6, 4, 2] and {replace(c, workers=6) for c in seen} == {replace(four, workers=6)}
+    assert [c.workers for c in seen] == [6, 4, 2] and {replace(c, workers=6) for c in seen} == {
+        replace(four, workers=6)
+    }
 
 
 def test_master_and_worker_billing():
@@ -128,11 +153,13 @@ def test_master_and_worker_billing():
 
 def test_warm_up_is_counted_once():
     """Work at the new config is steady work plus warm-up per first task times the new first wave, nothing more."""
-    stage = replace(p.stages[2], tasks_done=96, task_time_s=[2.0, 3.0, 12.0, 240.0], input_bytes=96 * 64 * MB,
-                    first_wave_s=40.0)  # 8 first-wave tasks at 2 workers: 5 s each
+    stage = replace(
+        p.stages[2], tasks_done=96, task_time_s=[2.0, 3.0, 12.0, 240.0], input_bytes=96 * 64 * MB, first_wave_s=40.0
+    )  # 8 first-wave tasks at 2 workers: 5 s each
     six = replace(four, workers=6)
-    assert model.stage_time(stage, two, two, 0, model.same(0.77)) == \
-        model.stage_time(replace(stage, first_wave_s=0.0), two, two, 0, model.same(0.77))  # the source predicts itself
+    assert model.stage_time(stage, two, two, 0, model.same(0.77)) == model.stage_time(
+        replace(stage, first_wave_s=0.0), two, two, 0, model.same(0.77)
+    )  # the source predicts itself
     assert abs(model.stage_time(stage, two, six, 0, model.same(0.77)) - (240 - 40 + 5 * 24) / 24) < 1e-9
 
 
@@ -140,8 +167,15 @@ def test_a_missing_price_is_inspect_only_and_no_sla_is_an_estimate_without_a_tri
     """Supersedes 'insufficient evidence' for both (the worker-count analysis §9.4): a missing input is the only non-answer, and
     without a limit the cost curve and the cheapest count are given, with no trial."""
     unpriced = {**prices, "machines": {}}
-    d = model.decide(basis(), [2, 4], 120 * MINUTE, unpriced, model.data("constants"), forecast=fixed({4: 70, 2: 93})[0])
-    assert (d.verdict, d.workers, d.rows, d.analysis) == ("inspect only", 4, [], {}) and "no price for n2-standard-4" in d.why
+    d = model.decide(
+        basis(), [2, 4], 120 * MINUTE, unpriced, model.data("constants"), forecast=fixed({4: 70, 2: 93})[0]
+    )
+    assert (d.verdict, d.workers, d.rows, d.analysis) == (
+        "inspect only",
+        4,
+        [],
+        {},
+    ) and "no price for n2-standard-4" in d.why
     d = decide(basis(), [2, 4], None, fixed({4: 70, 2: 93}))
     assert (d.verdict, d.workers, len(d.rows), d.analysis["optimum"]) == ("estimate only", 4, 2, 2)
     assert "no runtime limit (SLA): the cheapest allowed count is 2 workers" in d.why
@@ -150,8 +184,9 @@ def test_a_missing_price_is_inspect_only_and_no_sla_is_an_estimate_without_a_tri
 def test_no_scores_are_needed_and_own_scores_change_nothing_yet():
     """Supersedes the gate that withheld a decision without the job's own 19 scores (the worker-count analysis §9.4): the grid
     margin decides from the first run. Own scores are reported, not used, until step 8 filters them by model version."""
-    user = lambda sla, p50s, own=(): model.decide(basis(), [2, 4], sla, prices, model.data("constants"), list(own),
-                                                  forecast=fixed(p50s)[0])
+    user = lambda sla, p50s, own=(): model.decide(
+        basis(), [2, 4], sla, prices, model.data("constants"), list(own), forecast=fixed(p50s)[0]
+    )
     assert user(120 * MINUTE, {4: 70, 2: 93})[:2] == ("test", 2)
     with_scores = user(120 * MINUTE, {4: 70, 2: 93}, [0.3] * 19)
     assert with_scores[:2] == ("test", 2) and with_scores.rows == user(120 * MINUTE, {4: 70, 2: 93}).rows
@@ -161,13 +196,22 @@ def test_no_scores_are_needed_and_own_scores_change_nothing_yet():
 
 
 def test_input_order_never_changes_a_decision():
-    runs = [r for r in grid() if r.job == "grid_shuffle" and r.config.workers == 6 and r.config.input_split_bytes == 64 * MB]
+    runs = [
+        r for r in grid() if r.job == "grid_shuffle" and r.config.workers == 6 and r.config.input_split_bytes == 64 * MB
+    ]
     for estimator in ("two-number", "stage"):
         once = model.decide(runs, [2, 4, 6], 100.0, prices, model.data("constants"), (), instances, estimator=estimator)
         for seed in range(5):
-            shuffled, allowed = random.Random(seed).sample(runs, len(runs)), random.Random(seed).sample([2, 4, 6, 6, 2], 5)
-            assert model.decide(shuffled, allowed, 100.0, prices, model.data("constants"), (), instances,
-                                estimator=estimator) == once
+            shuffled, allowed = (
+                random.Random(seed).sample(runs, len(runs)),
+                random.Random(seed).sample([2, 4, 6, 6, 2], 5),
+            )
+            assert (
+                model.decide(
+                    shuffled, allowed, 100.0, prices, model.data("constants"), (), instances, estimator=estimator
+                )
+                == once
+            )
 
 
 def test_the_published_replay_evaluate_and_decide_agree_on_every_grid_decision():
@@ -178,29 +222,57 @@ def test_the_published_replay_evaluate_and_decide_agree_on_every_grid_decision()
     assert len(cases) == 78
     for case in cases:
         mb, job = case["partition_mb"] * MB, case["job"]
-        src = [r for r in runs if r.job == job and r.config.workers == case["source_workers"]
-               and r.config.input_split_bytes == mb and r.completeness >= model.MIN_COMPLETENESS]
+        src = [
+            r
+            for r in runs
+            if r.job == job
+            and r.config.workers == case["source_workers"]
+            and r.config.input_split_bytes == mb
+            and r.completeness >= model.MIN_COMPLETENESS
+        ]
         allowed = sorted({r.config.workers for r in runs if r.job == job and r.config.input_split_bytes == mb})
         d = model.decide(src, allowed, case["sla_s"], prices, constants, (), instances, estimator="stage")
         assert d.workers == case["outcome"]["original"]["workers"]
-        assert model.evaluate(runs, job, src[0].config, case["sla_s"], constants, prices, instances,
-                              estimator="stage")["decision"] == d
+        assert (
+            model.evaluate(runs, job, src[0].config, case["sla_s"], constants, prices, instances, estimator="stage")[
+                "decision"
+            ]
+            == d
+        )
 
 
 def history(tmp_path, sla, scores=0):
     """A history with the shuffle job's 6-worker, 64 MB grid runs, a tula.toml allowing 2, 4 and 6 workers, and
     `scores` checked predictions with conditions held, each scored by a copy of a source run."""
     db, config = store.connect(tmp_path / "t.db"), tmp_path / "tula.toml"
-    src = [r for r in grid() if r.job == "grid_shuffle" and r.config.workers == 6 and r.config.input_split_bytes == 64 * MB]
+    src = [
+        r for r in grid() if r.job == "grid_shuffle" and r.config.workers == 6 and r.config.input_split_bytes == 64 * MB
+    ]
     for r in src:
         store.add_run(db, r)
     for i in range(scores):
-        store.add_prediction(db, r.job, "predict", r.config, [r.app_id], r.input_bytes, r.runtime_s, r.runtime_s, None, None, {})
-        store.add_run(db, replace(r, app_id=f"score{i}", runtime_s=r.runtime_s * (1 + i / 1000),
-                                  started_at=f"2999-01-01T00:00:{i:02}+00:00"))
+        store.add_prediction(
+            db, r.job, "predict", r.config, [r.app_id], r.input_bytes, r.runtime_s, r.runtime_s, None, None, {}
+        )
+        store.add_run(
+            db,
+            replace(
+                r,
+                app_id=f"score{i}",
+                runtime_s=r.runtime_s * (1 + i / 1000),
+                started_at=f"2999-01-01T00:00:{i:02}+00:00",
+            ),
+        )
     config.write_text(f'db = "{tmp_path / "t.db"}"\nworkers = [2, 4, 6]\n\n[jobs.grid_shuffle]\nsla_s = {sla}\n')
-    library = model.decide(model.basis(store.runs(db), "grid_shuffle"), [2, 4, 6], sla, prices, model.data("constants"),
-                           store.residuals(db, "grid_shuffle"), instances)
+    library = model.decide(
+        model.basis(store.runs(db), "grid_shuffle"),
+        [2, 4, 6],
+        sla,
+        prices,
+        model.data("constants"),
+        store.residuals(db, "grid_shuffle"),
+        instances,
+    )
     return db, CliRunner().invoke(app, ["recommend", "grid_shuffle", "--config", str(config)]).output, library
 
 
@@ -214,7 +286,9 @@ def test_the_cli_shows_and_stores_the_library_decision_from_the_first_runs(tmp_p
     agrees(out, d)
     (stored,) = [r for r in store.predictions(db) if r[2] == "recommend"]
     row, src = next(r for r in d.rows if r["workers"] == 4), model.basis(store.runs(db), "grid_shuffle")
-    assert msgspec.json.decode(stored[4], type=model.Config) == replace(src[0].config, workers=4)  # only the count changes
+    assert msgspec.json.decode(stored[4], type=model.Config) == replace(
+        src[0].config, workers=4
+    )  # only the count changes
     assert (stored[5], stored[6]) == (row["point"], row["guarded"])
 
 
@@ -223,10 +297,15 @@ def test_a_scored_trial_of_the_two_number_estimate_stays_out_of_the_stage_estima
     the stage estimator's alone, as before step 4 (docs/model.md §7)."""
     db, _, _ = history(tmp_path, 100, scores=2)
     src = model.basis(store.runs(db), "grid_shuffle")
-    assert [json.loads(x)["estimate"] for (x,) in db.execute("SELECT input_files FROM predictions WHERE kind = 'recommend'")] \
-        == ["two-number"]
-    store.add_run(db, replace(src[0], app_id="trial", config=replace(src[0].config, workers=4),
-                              started_at="2999-01-02T00:00:00+00:00"))
+    assert [
+        json.loads(x)["estimate"] for (x,) in db.execute("SELECT input_files FROM predictions WHERE kind = 'recommend'")
+    ] == ["two-number"]
+    store.add_run(
+        db,
+        replace(
+            src[0], app_id="trial", config=replace(src[0].config, workers=4), started_at="2999-01-02T00:00:00+00:00"
+        ),
+    )
     assert [r[3] for r in store.predictions(db) if r[2] == "recommend"] == ["scored"]
     assert len(store.residuals(db, "grid_shuffle")) == 2
 
@@ -237,7 +316,9 @@ def test_the_cli_decides_the_same_with_19_own_scores(tmp_path):
     db, out, d = history(tmp_path, 100, scores=19)
     runs = model.basis(store.runs(db), "grid_shuffle")
     none = model.decide(runs, [2, 4, 6], 100, prices, model.data("constants"), (), instances)
-    assert len(store.residuals(db, "grid_shuffle")) == 19 and "own 19 scores" in out and f"test 4 workers: {d.why}" in out
+    assert (
+        len(store.residuals(db, "grid_shuffle")) == 19 and "own 19 scores" in out and f"test 4 workers: {d.why}" in out
+    )
     assert (d.verdict, d.workers, d.rows, d.analysis) == (none.verdict, none.workers, none.rows, none.analysis)
 
 
@@ -247,8 +328,9 @@ def test_the_cli_the_library_and_evaluate_decide_alike(tmp_path, sla, verdict):
     forecast the CLI, the library and benchmark decision check's evaluate() make the same decision, with no scores at all."""
     db, out, d = history(tmp_path, sla)
     src = model.basis(store.runs(db), "grid_shuffle")
-    gate2 = model.evaluate(grid(), "grid_shuffle", src[0].config, sla, model.data("constants"), prices, instances,
-                           estimator="two-number")["decision"]
+    gate2 = model.evaluate(
+        grid(), "grid_shuffle", src[0].config, sla, model.data("constants"), prices, instances, estimator="two-number"
+    )["decision"]
     assert gate2 == d and d.verdict == verdict
     assert f"{d.verdict}{f' {d.workers} workers' if d.verdict == 'test' else ''}: {d.why}" in out
 
@@ -257,15 +339,36 @@ def test_evaluate_passes_every_policy_to_decide_and_reads_target_runs_only_to_ju
     """the replay analysis's replay through evaluate(): the basis, margin, cost guard and estimator reach decide() unchanged, and
     the grid's target runs, here slowed tenfold, change the judgement and never the decision."""
     runs, constants = grid(), model.data("constants")
-    src = [r for r in runs if r.job == "grid_shuffle" and r.config.workers == 6 and r.config.input_split_bytes == 64 * MB]
+    src = [
+        r for r in runs if r.job == "grid_shuffle" and r.config.workers == 6 and r.config.input_split_bytes == 64 * MB
+    ]
     slowed = [r if r.config == src[0].config else replace(r, runtime_s=r.runtime_s * 10) for r in runs]
     for billing in (model.Billing("window"), model.Billing(), model.Billing("lifecycle", overhead_s=275.0)):
-        for policy in ({"estimator": "stage"}, {"estimator": "two-number", "margin": 0.1}, {"estimator": "two-number", "guard_cost": True}):
+        for policy in (
+            {"estimator": "stage"},
+            {"estimator": "two-number", "margin": 0.1},
+            {"estimator": "two-number", "guard_cost": True},
+        ):
             d = model.decide(src, [2, 4, 6], 100.0, prices, constants, (), instances, billing=billing, **policy)
-            ev, other = (model.evaluate(r, "grid_shuffle", src[0].config, 100.0, constants, prices, instances, billing=billing,
-                                        intervals=False, **policy) for r in (runs, slowed))
+            ev, other = (
+                model.evaluate(
+                    r,
+                    "grid_shuffle",
+                    src[0].config,
+                    100.0,
+                    constants,
+                    prices,
+                    instances,
+                    billing=billing,
+                    intervals=False,
+                    **policy,
+                )
+                for r in (runs, slowed)
+            )
             assert ev["decision"] == other["decision"] == d and ev["best"] != other["best"]
-            paid = lambda c: np.median([model.cost(c, r.runtime_s, prices, billing) for r in runs if r.job == "grid_shuffle" and r.config == c])
+            paid = lambda c: np.median(
+                [model.cost(c, r.runtime_s, prices, billing) for r in runs if r.job == "grid_shuffle" and r.config == c]
+            )
             assert ev["regret"] == paid(ev["pick"]) / paid(ev["best"]) - 1
 
 
@@ -277,8 +380,12 @@ def test_accuracy_never_calls_a_guarded_runtime_a_p95(tmp_path):
     result = CliRunner().invoke(app, ["accuracy", "--config", str(tmp_path / "tula.toml")])
     (line,) = [x for x in result.output.splitlines() if x.startswith("  open ")]
     guarded = next(r["guarded"] for r in d.rows if r["workers"] == d.workers)
-    assert result.exit_code == 0 and f"guarded {guarded:.1f} s against the SLA 100.0 s" in line and "p95" not in line \
+    assert (
+        result.exit_code == 0
+        and f"guarded {guarded:.1f} s against the SLA 100.0 s" in line
+        and "p95" not in line
         and "p50" not in line
+    )
     assert "  guarded coverage    none yet" in result.output
 
 
@@ -301,7 +408,9 @@ def test_the_calibration_rank_matches_exact_arithmetic_and_covers_95_percent():
         bound = np.array([model.conformal(list(row[:n])) for row in x[:200]])
         assert (bound == np.sort(x[:200, :n], axis=1)[:, k - 1]).all()
         covered = np.mean(x[:, n] <= np.sort(x[:, :n], axis=1)[:, k - 1])
-        assert 0.95 <= k / (n + 1) <= 0.95 + 1 / (n + 1) and abs(covered - k / (n + 1)) < 4 * math.sqrt(0.05 * 0.95 / 20000)
+        assert 0.95 <= k / (n + 1) <= 0.95 + 1 / (n + 1) and abs(covered - k / (n + 1)) < 4 * math.sqrt(
+            0.05 * 0.95 / 20000
+        )
 
 
 def test_a_job_needs_19_held_scores_for_its_own_bound(tmp_path):
@@ -309,11 +418,19 @@ def test_a_job_needs_19_held_scores_for_its_own_bound(tmp_path):
     store.add_run(db, replace(p, config=two, app_id="basis"))
     for i in range(19):
         store.add_prediction(db, p.job, "predict", two, ["basis"], p.input_bytes, 1.0, 1.2, None, None, {})
-        store.add_run(db, replace(p, config=two, app_id=f"run{i}", runtime_s=1.0 + i / 100,
-                                  started_at=f"2999-01-01T00:00:{i:02}+00:00"))
+        store.add_run(
+            db,
+            replace(
+                p, config=two, app_id=f"run{i}", runtime_s=1.0 + i / 100, started_at=f"2999-01-01T00:00:{i:02}+00:00"
+            ),
+        )
         own = store.residuals(db, p.job)
         p50, p95 = model.estimate([p], p.config, model.data("constants"), own)
-        expected = math.exp(max(own)) if len(own) >= 19 else math.exp(model.data("constants")["p95_log_residual"][p.shape()["class"]])
+        expected = (
+            math.exp(max(own))
+            if len(own) >= 19
+            else math.exp(model.data("constants")["p95_log_residual"][p.shape()["class"]])
+        )
         assert abs(p95 / p50 - expected) < 1e-9
 
 
@@ -337,8 +454,17 @@ def test_a_run_that_started_before_the_prediction_never_scores_it(tmp_path):
 def test_a_failed_trial_is_not_erased_by_a_later_success(tmp_path):
     db = store.connect(tmp_path / "tula.db")
     pid = store.add_prediction(db, p.job, "recommend", two, ["x"], 1e9, 60.0, 80.0, 0.02, 0.03, {})
-    store.add_run(db, replace(p, app_id="crashed", config=two, completeness=0.0, started_at="2999-01-01T00:00:00+00:00",
-                              problems=["no application-end event: the application crashed or the log was cut short"]))
+    store.add_run(
+        db,
+        replace(
+            p,
+            app_id="crashed",
+            config=two,
+            completeness=0.0,
+            started_at="2999-01-01T00:00:00+00:00",
+            problems=["no application-end event: the application crashed or the log was cut short"],
+        ),
+    )
     store.add_run(db, replace(p, app_id="retry", config=two, started_at="2999-01-02T00:00:00+00:00"))
     (row,) = [r for r in store.predictions(db) if r[0] == pid]
     assert row[3] == "failed" and row[8] is None  # the failure stays; the retry scores nothing
@@ -352,8 +478,17 @@ def test_a_failed_trial_holds_when_its_retry_is_ingested_first(tmp_path):
     pid = store.add_prediction(db, p.job, "recommend", two, ["basis"], 1e9, 60.0, 80.0, 0.02, 0.03, {})
     store.add_run(db, replace(p, app_id="retry", config=two, started_at="2999-01-02T00:00:00+00:00"))
     assert [r[3] for r in store.predictions(db)] == ["scored"] and len(store.residuals(db, p.job)) == 1
-    store.add_run(db, replace(p, app_id="crashed", config=two, completeness=0.0, started_at="2999-01-01T00:00:00+00:00",
-                              problems=["no application-end event"]))
+    store.add_run(
+        db,
+        replace(
+            p,
+            app_id="crashed",
+            config=two,
+            completeness=0.0,
+            started_at="2999-01-01T00:00:00+00:00",
+            problems=["no application-end event"],
+        ),
+    )
     (row,) = store.predictions(db)
     assert row[3] == "failed" and row[8] is None and row[9] is None and store.residuals(db, p.job) == []
     assert db.execute("SELECT scored_app_id FROM predictions WHERE id = ?", (pid,)).fetchone()[0] == "crashed"
@@ -378,19 +513,39 @@ def test_a_trial_already_running_is_scored_after_its_prediction_is_superseded(tm
     db.execute("UPDATE predictions SET created_at = '2999-01-01T00:00:00+00:00' WHERE id = ?", (first,))
     second = store.add_prediction(db, p.job, "predict", two, ["x"], 1e9, 61.0, 81.0, 0.02, 0.03, {})
     db.execute("UPDATE predictions SET created_at = '2999-01-03T00:00:00+00:00' WHERE id = ?", (second,))
-    store.add_run(db, replace(p, app_id="trial", config=two, started_at="2999-01-02T00:00:00+00:00"))  # started in between
+    store.add_run(
+        db, replace(p, app_id="trial", config=two, started_at="2999-01-02T00:00:00+00:00")
+    )  # started in between
     assert {r[0]: r[3] for r in store.predictions(db)} == {first: "scored", second: "open"}
 
 
 at = lambda minute: f"2999-01-01T00:{minute:02}:00+00:00"
 MADE = {"a": (1, 2, 90), "b": (3, 2, 120), "c": (4, 2, 120), "d": (4, 4, 120), "e": (8, 2, 120), "f": (8, 2, 150)}
 # minute made, workers, SLA
-RAN = [("r0", 1, 2, True), ("r1", 2, 2, True), ("r1b", 2, 2, True), ("r2", 5, 2, False), ("r3", 6, 2, True),
-       ("r4", 7, 4, True), ("r5", 8, 2, True), ("r6", 9, 2, True)]  # app id, minute started, workers, complete
-CHECKED = {"a": ("scored", "r1"), "b": ("superseded", None), "c": ("failed", "r2"), "d": ("scored", "r4"),
-           "e": ("superseded", None), "f": ("scored", "r6")}
-UNSCORED = {"r0": "it started before prediction a was made", "r1b": "prediction a was checked by r1",
-            "r3": "prediction c was checked by r2", "r5": "prediction c was checked by r2"}
+RAN = [
+    ("r0", 1, 2, True),
+    ("r1", 2, 2, True),
+    ("r1b", 2, 2, True),
+    ("r2", 5, 2, False),
+    ("r3", 6, 2, True),
+    ("r4", 7, 4, True),
+    ("r5", 8, 2, True),
+    ("r6", 9, 2, True),
+]  # app id, minute started, workers, complete
+CHECKED = {
+    "a": ("scored", "r1"),
+    "b": ("superseded", None),
+    "c": ("failed", "r2"),
+    "d": ("scored", "r4"),
+    "e": ("superseded", None),
+    "f": ("scored", "r6"),
+}
+UNSCORED = {
+    "r0": "it started before prediction a was made",
+    "r1b": "prediction a was checked by r1",
+    "r3": "prediction c was checked by r2",
+    "r5": "prediction c was checked by r2",
+}
 
 
 def timeline(schedule):
@@ -400,18 +555,46 @@ def timeline(schedule):
     for kind, name in schedule:
         if kind == "made":
             minute, workers, sla = MADE[name]
-            ids[name] = store.add_prediction(db, p.job, "recommend", replace(four, workers=workers), ["x"], 1e9, 60.0 + minute,
-                                             80.0, 0.02, 0.03, {"sla_s": sla})
+            ids[name] = store.add_prediction(
+                db,
+                p.job,
+                "recommend",
+                replace(four, workers=workers),
+                ["x"],
+                1e9,
+                60.0 + minute,
+                80.0,
+                0.02,
+                0.03,
+                {"sla_s": sla},
+            )
             db.execute("UPDATE predictions SET created_at = ? WHERE id = ?", (at(minute), ids[name]))
         else:
             app, minute, workers, complete = next(r for r in RAN if r[0] == name)
-            store.add_run(db, replace(p, app_id=app, config=replace(four, workers=workers), started_at=at(minute),
-                                      completeness=1.0 if complete else 0.5, problems=[] if complete else ["crashed"]))
+            store.add_run(
+                db,
+                replace(
+                    p,
+                    app_id=app,
+                    config=replace(four, workers=workers),
+                    started_at=at(minute),
+                    completeness=1.0 if complete else 0.5,
+                    problems=[] if complete else ["crashed"],
+                ),
+            )
     name = {v: k for k, v in ids.items()}
     checked = {name[i]: (s, by) for i, s, by in db.execute("SELECT id, status, scored_app_id FROM predictions")}
-    why = {r.app_id: re.sub(r"\b[0-9a-f]{8}\b", lambda m: name[m[0]], w) for r in store.runs(db) if (w := store.unscored(db, r))}
-    forecasts = {name[i]: tuple(rest) for i, *rest in db.execute(
-        "SELECT id, created_at, config, input_files, runtime_p50_s, runtime_p95_s, cost, cost_current FROM predictions")}
+    why = {
+        r.app_id: re.sub(r"\b[0-9a-f]{8}\b", lambda m: name[m[0]], w)
+        for r in store.runs(db)
+        if (w := store.unscored(db, r))
+    }
+    forecasts = {
+        name[i]: tuple(rest)
+        for i, *rest in db.execute(
+            "SELECT id, created_at, config, input_files, runtime_p50_s, runtime_p95_s, cost, cost_current FROM predictions"
+        )
+    }
     return checked, why, forecasts
 
 
@@ -425,9 +608,12 @@ def test_each_run_checks_the_latest_prediction_made_before_it_started_whatever_t
     made, ran = [("made", k) for k in sorted(MADE, key=lambda k: MADE[k][0])], [("ran", r[0]) for r in RAN]
     expected = timeline(made + ran)
     checked, why, forecasts = expected
-    assert checked == CHECKED and why.keys() == UNSCORED.keys() and all(why[r].startswith(w) for r, w in UNSCORED.items())
+    assert (
+        checked == CHECKED and why.keys() == UNSCORED.keys() and all(why[r].startswith(w) for r, w in UNSCORED.items())
+    )
     assert {k: (f[0], json.loads(f[2])["sla_s"], f[3:]) for k, f in forecasts.items()} == {
-        k: (at(m), sla, (60.0 + m, 80.0, 0.02, 0.03)) for k, (m, _, sla) in MADE.items()}  # as made, scored or not
+        k: (at(m), sla, (60.0 + m, 80.0, 0.02, 0.03)) for k, (m, _, sla) in MADE.items()
+    }  # as made, scored or not
     rng = random.Random(14)
     for i in range(60):
         runs = rng.sample(ran, len(ran)) if i else ran[::-1]
@@ -442,7 +628,9 @@ def test_pending_predictions_are_matched_after_a_restart(tmp_path):
     """Nothing is held in memory: predictions made by one process are matched by the runs a later one ingests."""
     path = tmp_path / "tula.db"
     with store.connect(path) as db:
-        ids = [store.add_prediction(db, p.job, "recommend", two, ["x"], 1e9, 60.0, 80.0, 0.02, 0.03, {}) for _ in range(2)]
+        ids = [
+            store.add_prediction(db, p.job, "recommend", two, ["x"], 1e9, 60.0, 80.0, 0.02, 0.03, {}) for _ in range(2)
+        ]
         for pid, minute in zip(ids, (1, 3)):
             db.execute("UPDATE predictions SET created_at = ? WHERE id = ?", (at(minute), pid))
     db.close()
@@ -464,12 +652,22 @@ def test_repeated_ingestion_scores_a_prediction_once(tmp_path):
     assert row[3] == "scored" and row[8] == first.runtime_s
 
 
-@pytest.mark.xfail(strict=True, reason="the cross-cluster comparison: measured +35%, but the 6- and 2-worker runs were on different "
-                   "clusters whose speeds differ by about 27%, so this records the gap without blaming the model")
+@pytest.mark.xfail(
+    strict=True,
+    reason="the cross-cluster comparison: measured +35%, but the 6- and 2-worker runs were on different "
+    "clusters whose speeds differ by about 27%, so this records the gap without blaming the model",
+)
 def test_n2_grid_forecast_from_six_workers_to_two_is_within_25_percent():
     runs = msgspec.json.decode(GRID.read_bytes(), type=list[WorkloadProfile])
-    six = [r for r in runs if r.job == "grid_shuffle" and r.config.workers == 6 and r.config.input_split_bytes == 64 * MB]
-    measured = [r.runtime_s for r in runs if r.job == "grid_shuffle" and r.config.workers == 2 and r.config.input_split_bytes == 64 * MB]
-    p50 = model.estimate(six, replace(six[0].config, workers=2), model.data("constants"), (), None,
-                         prices["machines"])[0]
+    six = [
+        r for r in runs if r.job == "grid_shuffle" and r.config.workers == 6 and r.config.input_split_bytes == 64 * MB
+    ]
+    measured = [
+        r.runtime_s
+        for r in runs
+        if r.job == "grid_shuffle" and r.config.workers == 2 and r.config.input_split_bytes == 64 * MB
+    ]
+    p50 = model.estimate(six, replace(six[0].config, workers=2), model.data("constants"), (), None, prices["machines"])[
+        0
+    ]
     assert abs(p50 / sorted(measured)[1] - 1) <= 0.25

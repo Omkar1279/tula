@@ -1,4 +1,5 @@
 """Plugin seams: first-party plugins load through entry points and pass the same contract checks as third parties."""
+
 import importlib.util
 from pathlib import Path
 
@@ -13,8 +14,9 @@ EXAMPLE = Path(__file__).parents[1] / "examples/plugin-template/tula_example_pri
 def test_first_party_plugins_load_through_entry_points():
     assert plugins.load("adapters", "spark").engine == "spark"
     testing.check_price_provider(plugins.load("prices", "toml"), "gcp-us-central1")
-    testing.check_collector(plugins.load("collectors", "spark"), LOGS / "spark35",
-                            {"fixture_narrow", "fixture_shuffle", "fixture_skewed"})
+    testing.check_collector(
+        plugins.load("collectors", "spark"), LOGS / "spark35", {"fixture_narrow", "fixture_shuffle", "fixture_skewed"}
+    )
     with pytest.raises(ValueError, match="installed"):
         plugins.load("prices", "missing")
 

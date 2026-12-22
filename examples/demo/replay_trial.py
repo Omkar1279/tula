@@ -7,6 +7,7 @@ lines are unchanged, and so is everything else in the log. Nothing else is read 
 
     uv run python replay_trial.py      (from examples/demo, after tula recommend has stored its prediction)
 """
+
 import argparse
 import json
 import time
@@ -36,8 +37,10 @@ def main() -> None:
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text("".join(json.dumps(shift(e, by), separators=(",", ":")) + "\n" for e in events))
     when = lambda ms: datetime.fromtimestamp(ms / 1000, UTC).isoformat(timespec="seconds")
-    print(f"wrote {out.relative_to(HERE) if out.is_relative_to(HERE) else out}: the recorded run {log.name}, every time moved {by / 86400000:+.2f} days, from "
-          f"{when(start)} to {when(start + by)}; durations and event order unchanged")
+    print(
+        f"wrote {out.relative_to(HERE) if out.is_relative_to(HERE) else out}: the recorded run {log.name}, every time moved {by / 86400000:+.2f} days, from "
+        f"{when(start)} to {when(start + by)}; durations and event order unchanged"
+    )
 
 
 if __name__ == "__main__":

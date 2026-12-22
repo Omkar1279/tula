@@ -1,4 +1,5 @@
 """Golden and edge-case tests on real Spark 3.5 and 4.x event logs (made by fixtures/make_eventlogs.py)."""
+
 import json
 import os
 from pathlib import Path
@@ -58,17 +59,26 @@ def test_classes_and_skew_on_real_logs():
     assert join_skew("fixture_skewed") > 5 and join_skew("fixture_shuffle") < 2
 
 
-@pytest.mark.parametrize("largest, median, read, written, cls", [
-    (1, 1, 2**30, 5, "narrow"),  # 0.05 shuffle bytes per input byte
-    (1, 1, 2**30, 10, "shuffle-heavy"),  # exactly 0.1
-    (12, 1, 10 * 2**30, 10, "skewed"),  # 12x the median, 12 GiB
-    (5, 1, 10 * 2**30, 10, "shuffle-heavy"),  # 5x is not over 5x
-    (12, 1, 10 * 20 * 2**20, 10, "shuffle-heavy"),  # 12x, but only 240 MiB
-])
+@pytest.mark.parametrize(
+    "largest, median, read, written, cls",
+    [
+        (1, 1, 2**30, 5, "narrow"),  # 0.05 shuffle bytes per input byte
+        (1, 1, 2**30, 10, "shuffle-heavy"),  # exactly 0.1
+        (12, 1, 10 * 2**30, 10, "skewed"),  # 12x the median, 12 GiB
+        (5, 1, 10 * 2**30, 10, "shuffle-heavy"),  # 5x is not over 5x
+        (12, 1, 10 * 20 * 2**20, 10, "shuffle-heavy"),  # 12x, but only 240 MiB
+    ],
+)
 def test_class_edges(largest, median, read, written, cls):
     p = profiles("spark35")["fixture_shuffle"]
-    stage = replace(p.stages[0], tasks_done=10, input_bytes=0, shuffle_read_bytes=read, shuffle_write_bytes=written,
-                    size_deciles=[0.1] * 5 + [median] + [1.0] * 4 + [largest])
+    stage = replace(
+        p.stages[0],
+        tasks_done=10,
+        input_bytes=0,
+        shuffle_read_bytes=read,
+        shuffle_write_bytes=written,
+        size_deciles=[0.1] * 5 + [median] + [1.0] * 4 + [largest],
+    )
     assert replace(p, input_bytes=100, stages=[stage]).shape()["class"] == cls
 
 
@@ -89,10 +99,13 @@ def test_cut_logs_score_lower(tmp_path):
 def test_a_retried_stage_is_complete(tmp_path):
     """A fetch failure fails attempt 0 of the join stage; attempt 1 reruns only the tasks it lost."""
     events = [json.loads(line) for line in log_file("fixture_shuffle").read_bytes().splitlines()]
-    join = next(e["Stage Info"] for e in events if e["Event"] == "SparkListenerStageCompleted"
-                and len(e["Stage Info"]["Parent IDs"]) == 2)
+    join = next(
+        e["Stage Info"]
+        for e in events
+        if e["Event"] == "SparkListenerStageCompleted" and len(e["Stage Info"]["Parent IDs"]) == 2
+    )
     ends = [e for e in events if e["Event"] == "SparkListenerTaskEnd" and e["Stage ID"] == join["Stage ID"]]
-    lost, out = ends[len(ends) // 2:], []
+    lost, out = ends[len(ends) // 2 :], []
     for e in events:
         if any(e is t for t in lost):
             continue
@@ -100,9 +113,11 @@ def test_a_retried_stage_is_complete(tmp_path):
         if e["Event"] == "SparkListenerStageCompleted" and e["Stage Info"] is join:
             retry = dict(join, **{"Stage Attempt ID": 1, "Number of Tasks": len(lost)})
             join["Failure Reason"] = "FetchFailed(BlockManagerId(1, host, 7337), shuffleId=0)"
-            out += [{"Event": "SparkListenerStageSubmitted", "Stage Info": retry},
-                    *[dict(t, **{"Stage Attempt ID": 1}) for t in lost],
-                    {"Event": "SparkListenerStageCompleted", "Stage Info": retry}]
+            out += [
+                {"Event": "SparkListenerStageSubmitted", "Stage Info": retry},
+                *[dict(t, **{"Stage Attempt ID": 1}) for t in lost],
+                {"Event": "SparkListenerStageCompleted", "Stage Info": retry},
+            ]
     path = tmp_path / "retried"
     path.write_text("\n".join(json.dumps(e, separators=(",", ":")) for e in out))
     p = spark.collect([path])
@@ -113,8 +128,12 @@ def test_a_retried_stage_is_complete(tmp_path):
 def test_executor_churn_keeps_the_config_hash(tmp_path):
     """Dynamic allocation removes idle executors and adds new ones; Config counts the most running at once."""
     event = lambda **e: json.dumps(e, separators=(",", ":")).replace("_", " ").encode() + b"\n"
-    added = lambda i: event(Event="SparkListenerExecutorAdded", Timestamp=0, Executor_ID=str(i),
-                            Executor_Info={"Host": f"h{i % 2}", "Total_Cores": 4})
+    added = lambda i: event(
+        Event="SparkListenerExecutorAdded",
+        Timestamp=0,
+        Executor_ID=str(i),
+        Executor_Info={"Host": f"h{i % 2}", "Total_Cores": 4},
+    )
     removed = lambda i: event(Event="SparkListenerExecutorRemoved", Timestamp=0, Executor_ID=str(i))
     four = [added(i) for i in range(4)]
     lines = log_file("fixture_shuffle").read_bytes().splitlines(keepends=True)
@@ -133,9 +152,11 @@ def test_rolling_zstd_log_matches_the_plain_file(tmp_path):
     (folder / f"appstatus_{src.name}").touch()
     step = len(lines) // 11 + 1  # 11 files, so events_10 must come after events_2
     for n, i in enumerate(range(0, len(lines), step), 1):
-        chunk, z = lines[i:i + step], zstandard.ZstdCompressor()
+        chunk, z = lines[i : i + step], zstandard.ZstdCompressor()
         half = len(chunk) // 2  # two zstd frames per file
-        (folder / f"events_{n}_{src.name}.zstd").write_bytes(z.compress(b"".join(chunk[:half])) + z.compress(b"".join(chunk[half:])))
+        (folder / f"events_{n}_{src.name}.zstd").write_bytes(
+            z.compress(b"".join(chunk[:half])) + z.compress(b"".join(chunk[half:]))
+        )
     logs, _ = spark.find_logs([tmp_path])
     assert msgspec.to_builtins(spark.collect(logs[0])) == msgspec.to_builtins(spark.collect([src]))
 
@@ -163,10 +184,17 @@ def test_ingest_stores_each_run_once(tmp_path):
     assert store.connect(db).execute("SELECT count(*), count(DISTINCT config_hash) FROM runs").fetchone() == (6, 1)
 
 
-@pytest.mark.parametrize("value, unit, expected", [
-    ("52g", "m", 52 * 2**30), ("4096", "m", 4096 * 2**20), ("128MB", "", 128 * 2**20),
-    ("134217728b", "", 134217728), ("1.5g", "", 1.5 * 2**30), ("64MiB", "", 64 * 2**20),
-])
+@pytest.mark.parametrize(
+    "value, unit, expected",
+    [
+        ("52g", "m", 52 * 2**30),
+        ("4096", "m", 4096 * 2**20),
+        ("128MB", "", 128 * 2**20),
+        ("134217728b", "", 134217728),
+        ("1.5g", "", 1.5 * 2**30),
+        ("64MiB", "", 64 * 2**20),
+    ],
+)
 def test_spark_sizes(value, unit, expected):
     assert spark._bytes(value, unit) == expected
 
@@ -177,6 +205,7 @@ def test_first_wave_warm_up_is_measured_per_core_and_skips_hot_partitions():
     run = np.array([10, 10, 10, 10, 3, 3, 3, 3.0])
     launch, executor, size = np.array([0, 0, 0, 0, 11, 11, 11, 11.0]), np.array([0, 0, 1, 1, 0, 0, 1, 1.0]), np.ones(8)
     assert spark._first_wave(run, size, launch, executor, [2, 2]) == 28.0
-    hot = size.copy(); hot[0] = 50
+    hot = size.copy()
+    hot[0] = 50
     assert spark._first_wave(run, hot, launch, executor, [2, 2]) == 21.0
     assert spark._first_wave(run[:6], size[:6], launch[:6], executor[:6], [2, 2]) == 0.0

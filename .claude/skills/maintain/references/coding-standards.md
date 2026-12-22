@@ -36,16 +36,16 @@ Before keeping a line, ask three questions:
 
 ## Ruff
 
-`uvx ruff@0.17.8 check src tests benchmarks examples` must report nothing. The exceptions and their reasons are in `pyproject.toml`.
+`uvx ruff@0.17.8 check src tests benchmarks examples` must report nothing, and `uvx ruff@0.17.8 format --check src tests benchmarks examples` must find nothing to reformat. The line length, 120, and the lint exceptions with their reasons are in `pyproject.toml`.
 
-Never run `ruff format`: it would rewrap the whole repository.
+Run `uvx ruff@0.17.8 format` on the files you change. It leaves comments and docstrings as written, so wrap those at 120 columns yourself.
 
 ## Done means
 
 Finish every code change, however small, with these steps:
 
 1. Review your own diff, hunk by hunk, against this file and `invariants.md`.
-2. Ruff is clean.
+2. Ruff's check and format check are clean.
 3. Run the tests for what changed. Run the full `uv run --frozen pytest` after any change to `src/` or a shared test helper. A golden test is never fixed by regenerating it, unless the change in output was the point.
 4. If `src/` changed, report `wc -l src/tula/*.py`, as CLAUDE.md asks.
 5. No added line in a public file names private material.
