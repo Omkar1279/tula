@@ -1,6 +1,6 @@
 """The worker-count decision (docs/model.md §3-§5): its boundaries, one decision path for the CLI, the library and the
-benchmark replays (the replay analysis), the calibration rank, trial accounting, and the n2 grid's measured forecast gap toward
-fewer workers, which crosses clusters (the cross-cluster worker-count comparison)."""
+benchmark replays (the replay analysis), the calibration rank, trial accounting, and the n2 grid's measured forecast gap
+toward fewer workers, which crosses clusters (the cross-cluster worker-count comparison)."""
 
 import json, math, random, re
 from fractions import Fraction
@@ -166,8 +166,8 @@ def test_warm_up_is_counted_once():
 
 
 def test_a_missing_price_is_inspect_only_and_no_sla_is_an_estimate_without_a_trial():
-    """Supersedes 'insufficient evidence' for both (the worker-count analysis §9.4): a missing input is the only non-answer, and
-    without a limit the cost curve and the cheapest count are given, with no trial."""
+    """Supersedes 'insufficient evidence' for both (the worker-count analysis §9.4): a missing input is the only
+    non-answer, and without a limit the cost curve and the cheapest count are given, with no trial."""
     unpriced = {**prices, "machines": {}}
     d = model.decide(
         basis(), [2, 4], 120 * MINUTE, unpriced, model.data("constants"), forecast=fixed({4: 70, 2: 93})[0]
@@ -184,8 +184,9 @@ def test_a_missing_price_is_inspect_only_and_no_sla_is_an_estimate_without_a_tri
 
 
 def test_no_scores_are_needed_and_own_scores_change_nothing_yet():
-    """Supersedes the gate that withheld a decision without the job's own 19 scores (the worker-count analysis §9.4): the grid
-    margin decides from the first run. Own scores are reported, not used, until step 8 filters them by model version."""
+    """Supersedes the gate that withheld a decision without the job's own 19 scores (the worker-count analysis §9.4):
+    the grid margin decides from the first run. Own scores are reported, not used, until step 8 filters them by model
+    version."""
     user = lambda sla, p50s, own=(): model.decide(
         basis(), [2, 4], sla, prices, model.data("constants"), list(own), forecast=fixed(p50s)[0]
     )
@@ -217,9 +218,9 @@ def test_input_order_never_changes_a_decision():
 
 
 def test_the_published_replay_evaluate_and_decide_agree_on_every_grid_decision():
-    """benchmarks/regret.py's 78 decisions (6 replayed limits and 72 frozen ones), its saved results, benchmark decision check's
-    evaluate() and the library call: the same choice from the same inputs, with the stage estimator they were made with
-    and the grid margin."""
+    """benchmarks/regret.py's 78 decisions (6 replayed limits and 72 frozen ones), its saved results, benchmark decision
+    check's evaluate() and the library call: the same choice from the same inputs, with the stage estimator they were
+    made with and the grid margin."""
     runs, constants, cases = grid(), model.data("constants"), json.loads(REPLAY.read_text())["cases"]
     assert len(cases) == 78
     for case in cases:
@@ -279,10 +280,10 @@ def history(tmp_path, sla, scores=0):
 
 
 def test_the_cli_shows_and_stores_the_library_decision_from_the_first_runs(tmp_path):
-    """Supersedes the CLI's 'insufficient evidence' without 19 own scores (the worker-count analysis §9.4): from the source runs
-    alone it shows the library's decision, row by row, and stores the count to test with its point estimate as p50 and
-    its guarded runtime as the upper value. Supersedes the check of the table's pre-step-6 layout: the report's rows
-    are read back and compared with the library's (test_cli.agrees)."""
+    """Supersedes the CLI's 'insufficient evidence' without 19 own scores (the worker-count analysis §9.4): from the
+    source runs alone it shows the library's decision, row by row, and stores the count to test with its point estimate
+    as p50 and its guarded runtime as the upper value. Supersedes the check of the table's pre-step-6 layout: the
+    report's rows are read back and compared with the library's (test_cli.agrees)."""
     db, out, d = history(tmp_path, 100)
     assert (d.verdict, d.workers) == ("test", 4)
     agrees(out, d)
@@ -326,7 +327,8 @@ def test_the_cli_decides_the_same_with_19_own_scores(tmp_path):
 @pytest.mark.parametrize("sla, verdict", [(40, "no supported downsizing decision"), (70, "keep"), (85, "test")])
 def test_the_cli_the_library_and_evaluate_decide_alike(tmp_path, sla, verdict):
     """Supersedes the check that 19 scores at the bundled bound made the CLI decide as evaluate() did: with the same
-    forecast the CLI, the library and benchmark decision check's evaluate() make the same decision, with no scores at all."""
+    forecast the CLI, the library and benchmark decision check's evaluate() make the same decision, with no scores at
+    all."""
     db, out, d = history(tmp_path, sla)
     src = model.basis(store.runs(db), "grid_shuffle")
     gate2 = model.evaluate(
@@ -337,8 +339,8 @@ def test_the_cli_the_library_and_evaluate_decide_alike(tmp_path, sla, verdict):
 
 
 def test_evaluate_passes_every_policy_to_decide_and_reads_target_runs_only_to_judge():
-    """the replay analysis's replay through evaluate(): the basis, margin, cost guard and estimator reach decide() unchanged, and
-    the grid's target runs, here slowed tenfold, change the judgement and never the decision."""
+    """the replay analysis's replay through evaluate(): the basis, margin, cost guard and estimator reach decide()
+    unchanged, and the grid's target runs, here slowed tenfold, change the judgement and never the decision."""
     runs, constants = grid(), model.data("constants")
     src = [
         r for r in runs if r.job == "grid_shuffle" and r.config.workers == 6 and r.config.input_split_bytes == 64 * MB
@@ -473,7 +475,8 @@ def test_a_failed_trial_is_not_erased_by_a_later_success(tmp_path):
 
 
 def test_a_failed_trial_holds_when_its_retry_is_ingested_first(tmp_path):
-    """The trial is the first run to start after the prediction, whatever order the logs arrive in (docs/model.md §5)."""
+    """The trial is the first run to start after the prediction, whatever order the logs arrive in (docs/model.md
+    §5)."""
     db = store.connect(tmp_path / "tula.db")
     store.add_run(db, replace(p, app_id="basis", config=four, started_at="2000-01-01T00:00:00+00:00"))
     pid = store.add_prediction(db, p.job, "recommend", two, ["basis"], 1e9, 60.0, 80.0, 0.02, 0.03, {})
@@ -507,8 +510,8 @@ def test_the_earliest_run_scores_a_prediction_whatever_the_ingest_order(tmp_path
 
 
 def test_a_trial_already_running_is_scored_after_its_prediction_is_superseded(tmp_path):
-    """the prediction-matching analysis's open gap, closed: a newer prediction made while the trial runs doesn't take it, since a run
-    checks the latest prediction made before it started."""
+    """the prediction-matching analysis's open gap, closed: a newer prediction made while the trial runs doesn't take
+    it, since a run checks the latest prediction made before it started."""
     db = store.connect(tmp_path / "tula.db")
     first = store.add_prediction(db, p.job, "recommend", two, ["x"], 1e9, 60.0, 80.0, 0.02, 0.03, {})
     db.execute("UPDATE predictions SET created_at = '2999-01-01T00:00:00+00:00' WHERE id = ?", (first,))

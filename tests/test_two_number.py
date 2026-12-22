@@ -1,6 +1,7 @@
-"""The two-number runtime estimator, model.two_number (docs/model.md §2; the worker-count analysis §7.1 and §7.3): the source
-runtime, the worked example, the warm-up range, dimensions, boundaries, monotonicity, refusals, and its errors on the
-n2 grid against the existing estimator and inverse scaling. No fitted constant and no target run enter a forecast."""
+"""The two-number runtime estimator, model.two_number (docs/model.md §2; the worker-count analysis §7.1 and §7.3): the
+source runtime, the worked example, the warm-up range, dimensions, boundaries, monotonicity, refusals, and its errors on
+the n2 grid against the existing estimator and inverse scaling. No fitted constant and no target run enter a
+forecast."""
 
 import inspect
 from itertools import pairwise
@@ -129,7 +130,8 @@ def test_monotonic_and_bounded_under_fixed_assumptions():
         assert all(
             model.two_number(later, n).point == pytest.approx(r.point + 10.0, abs=1e-9) for n, r in zip(COUNTS, ranges)
         )
-    # dT/dW = 1/(sN) − 1/(sN0) at a fixed T0: more measured work raises the forecast for fewer workers, lowers it for more
+    # dT/dW = 1/(sN) − 1/(sN0) at a fixed T0: more measured work raises the forecast for fewer workers, and lowers it
+    # for more.
     more = replace(
         example, stages=[replace(x, task_time_s=x.task_time_s[:3] + [x.task_time_s[3] * 1.1]) for x in example.stages]
     )

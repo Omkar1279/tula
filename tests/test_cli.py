@@ -112,8 +112,8 @@ def test_golden_cli_output_on_the_bundled_logs(tmp_path):
 
 
 def test_golden_cli_output_on_the_worker_count_analysis_worked_example(tmp_path):
-    """The worker-count analysis §10's report, through the CLI, on the window and lifecycle bases, with an SLA no count meets and
-    without one."""
+    """The worker-count analysis §10's report, through the CLI, on the window and lifecycle bases, with an SLA no count
+    meets and without one."""
     text = ""
     for basis, args in [
         ("window", ["--sla", "85s"]),
@@ -307,9 +307,9 @@ def test_unsupported_inputs_say_what_to_do(tmp_path):
 
 
 def test_ingest_says_what_a_trial_verified(tmp_path, ingest):
-    """the worker-count analysis §10, after the trial: the grid's 4-worker run, moved after the prediction, is scored once; ingest
-    prints predicted against actual, the SLA, and the cost against now on the prediction's basis; recommend then
-    counts it as verified. An incomplete trial closes the prediction as failed."""
+    """the worker-count analysis §10, after the trial: the grid's 4-worker run, moved after the prediction, is scored
+    once; ingest prints predicted against actual, the SLA, and the cost against now on the prediction's basis; recommend
+    then counts it as verified. An incomplete trial closes the prediction as failed."""
     db, config = history(tmp_path, extra="\n[jobs.grid_shuffle]\nsla_s = 85\n")
     assert "stored as prediction" in run(app, ["recommend", "grid_shuffle", "--config", str(config)]).output
     out = ingest(config, replace(TRIAL, started_at="2999-01-01T00:00:00+00:00"))
@@ -343,11 +343,11 @@ def test_ingest_says_what_a_trial_verified(tmp_path, ingest):
 
 
 def test_recommending_again_during_a_trial_changes_neither_its_decision_nor_its_score(tmp_path, ingest):
-    """the replay analysis §4's gap through the CLI. The worker-count analysis §10's 4-worker trial starts; before its log is ingested,
-    recommend runs again (the same report) and with a looser SLA (another count, pending beside it). The trial is
-    scored against the prediction made before it started, with that prediction's SLA, and takes it from a later run
-    ingested first; the other count's run scores its own; a repeat and a run from before the predictions say why they
-    check none."""
+    """the replay analysis §4's gap through the CLI. The worker-count analysis §10's 4-worker trial starts; before its
+    log is ingested, recommend runs again (the same report) and with a looser SLA (another count, pending beside it).
+    The trial is scored against the prediction made before it started, with that prediction's SLA, and takes it from a
+    later run ingested first; the other count's run scores its own; a repeat and a run from before the predictions say
+    why they check none."""
     db, config = history(tmp_path, extra="\n[jobs.grid_shuffle]\nsla_s = 85\n")
     first = run(app, ["recommend", "grid_shuffle", "--config", str(config)]).output
     with db:  # made on Jan 1; the trial starts an hour later
@@ -521,9 +521,9 @@ def test_commands_on_an_empty_or_missing_history(tmp_path):
 
 
 def test_accuracy_keeps_forecast_coverage_sla_and_saving_apart(tmp_path, ingest):
-    """The worker-count analysis §10's trial, scored: the four measures each over their own trials, and none called a p95. A what-if
-    that tula predict stored before 0.1 is listed with its point and empirical bound and left out of all four. Priced on
-    another basis, the trial claims no saving."""
+    """The worker-count analysis §10's trial, scored: the four measures each over their own trials, and none called a
+    p95. A what-if that tula predict stored before 0.1 is listed with its point and empirical bound and left out of all
+    four. Priced on another basis, the trial claims no saving."""
     db, config = history(tmp_path, extra="\n[jobs.grid_shuffle]\nsla_s = 85\n")
     # an old what-if
     store.add_prediction(

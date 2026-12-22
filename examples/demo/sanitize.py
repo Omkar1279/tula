@@ -9,8 +9,8 @@ same WorkloadProfile from the result as from the raw log, so nothing the estimat
 
     uv run python examples/demo/sanitize.py RAW_LOG OUTPUT_FILE
 
-RAW_LOG is a plain, zstd or rolling (eventlog_v2_*) log. The published demo logs were sanitized from separately stored benchmark event logs.
-"""
+RAW_LOG is a plain, zstd or rolling (eventlog_v2_*) log. The published demo logs were sanitized from separately stored
+benchmark event logs."""
 
 import json
 import sys
@@ -46,7 +46,8 @@ METRICS = {
     "Input Metrics": {"Bytes Read", "Records Read"},
     "Output Metrics": {"Bytes Written"},
 }
-KEEP = {  # event type -> the fields kept: a set keeps values whole; a dict reduces each value by its own spec (None: whole)
+# Event type -> the fields kept: a set keeps values whole; a dict reduces each value by its own spec (None: whole).
+KEEP = {
     "SparkListenerLogStart": {"Spark Version"},
     "SparkListenerApplicationStart": {"App Name", "App ID", "Timestamp"},
     "SparkListenerApplicationEnd": {"Timestamp"},

@@ -22,7 +22,7 @@ A refactor changes none of the behaviour below, and neither do the rules in CLAU
 
 - **Privacy.**
   - A line is decoded only if it starts with one of the `_WANTED` prefixes, so SQL and plan events are never decoded.
-  - A profile stores only the Spark settings that `collect` copies into `extensions["spark"]`.
+  - A profile stores only the Spark settings that `_kept_settings` returns, which `collect` puts in `extensions["spark"]`.
 - **Field names.** The names of `_S` fields spell Spark's JSON keys, with `_` for a space.
 - **Task rows.** Each task row is laid out as `_row` writes it, `_SUMS` order and `_WIDTH` columns.
 - **Rules kept as they are:**

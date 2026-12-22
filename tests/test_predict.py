@@ -93,7 +93,8 @@ def test_memory_check_rejects_tasks_that_outgrow_executor_memory():
 
 
 def test_recommend_without_an_sla_is_an_estimate_without_a_trial(tmp_path):
-    """Supersedes 'insufficient evidence' without an SLA (the worker-count analysis §9.4): the cheapest count, and no trial."""
+    """Supersedes 'insufficient evidence' without an SLA (the worker-count analysis §9.4): the cheapest count, and no
+    trial."""
     db, run = str(tmp_path / "tula.db"), CliRunner().invoke
     run(app, ["ingest", str(LOGS / "spark35"), "--db", db, "--instance-type", "n2-standard-4"])
     out = run(app, ["recommend", "fixture_narrow", "--db", db]).output

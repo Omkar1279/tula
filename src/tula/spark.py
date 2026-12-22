@@ -197,6 +197,7 @@ def find_logs(paths) -> tuple[list[list[Path]], list[tuple[Path, str]]]:
 
 
 def _lines(files):
+    """Every line of a log's files in order, decompressing zstd ones."""
     for path in files:
         with open(path, "rb") as f:
             if path.suffix in (".zstd", ".zst"):
@@ -316,6 +317,7 @@ def _kept_settings(props: dict[str, str]) -> dict:
 
 
 def _row(m: Metrics) -> tuple:
+    """A successful task's metrics as one row: its run time, then the `_SUMS` in order, then its peak memory."""
     r = m.Shuffle_Read_Metrics
     return (
         m.Executor_Run_Time / 1e3,
@@ -387,6 +389,7 @@ def _bytes(value: str, unit: str = "") -> float:
 
 
 def _config(props: dict[str, str], executors: dict[str, ExecutorInfo], peak: int, instance_type: str | None) -> Config:
+    """The run's executor layout and partition settings, with Spark's defaults for any setting the log doesn't hold."""
     ex = [e for k, e in executors.items() if k != "driver"] or list(executors.values())  # local mode: driver runs tasks
     hosts = len({e.Host for e in ex}) or 1
     memory = _bytes(props.get("spark.executor.memory", "1g"), "m")

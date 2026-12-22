@@ -24,7 +24,8 @@ MB = 2**20
 # the price and instance files, and Spark's settings come from each run's log.
 MIN_COMPLETENESS = 0.99  # runs less complete are stored but never a basis (docs/model.md §2)
 MEMORY_HEADROOM = 0.8  # share of a task's execution memory a grown task may use (docs/model.md §2)
-LONE_LOAD = 0.5  # a hot partition's lone task: compare machine types at half load, one task per physical core (the calibration data)
+# A hot partition's lone task: compare machine types at half load, one task per physical core (the calibration data).
+LONE_LOAD = 0.5
 SEARCH_GROWTH = 4  # with no vCPU quota set, search up to 4x the current cluster
 CONDITIONS = {"input_low": 0.8, "input_high": 1.25, "shuffle_change": 0.25, "shuffle_floor": 0.1}  # starting values
 GATE1 = {"predictions": 30, "mape": 0.25, "coverage": 0.9}  # the validation criteria
@@ -33,6 +34,7 @@ GAMMA_GRID, BOOTSTRAP = np.arange(0, 1.01, 0.05), 2000  # fit resolution; resamp
 
 
 def slots(c: Config) -> int:
+    """The cluster's task slots, at least one."""
     return max(c.workers * c.executors_per_node * c.cores_per_executor, 1)
 
 
@@ -82,8 +84,8 @@ _hot = lambda s, c: (
 
 
 class Move(NamedTuple):
-    """How work moves from the old config's machine type to the new one's (machine-type calibration): the per-core speed ratio at
-    full load, and each side's slowdown exponent and vCPUs. Within one type it is just gamma: see same()."""
+    """How work moves from the old config's machine type to the new one's (machine-type calibration): the per-core speed
+    ratio at full load, and each side's slowdown exponent and vCPUs. Within one type it is just gamma: see same()."""
 
     gamma_old: float
     gamma_new: float
@@ -96,6 +98,9 @@ same = lambda gamma: Move(gamma, gamma)
 
 
 def stage_time(s: Stage, old: Config, new: Config, delta_wave: float, m: Move, **spark) -> float:
+    """The stage estimator's time for one stage at `new`, from its run at `old`: its steady work scaled by node load and
+    machine type, plus the warm-up of each task in the new first wave, spread over the slots and never under the
+    slowest task, then delta_wave per wave of tasks."""
     k0 = s.tasks_done
     if not k0:
         return 0.0
@@ -157,6 +162,7 @@ def fit(profiles: list[WorkloadProfile]) -> tuple[float, float]:
 
 
 def change(a: Config, b: Config) -> str:
+    """What differs between two configs: 'same config', 'partition size', 'cores' or 'both'."""
     cores = lambda c: (c.instance_type, c.workers, c.executors_per_node, c.cores_per_executor)
     partitions = lambda c: (c.input_split_bytes, c.shuffle_partition_bytes)
     cores_changed, partitions_changed = cores(a) != cores(b), partitions(a) != partitions(b)
@@ -437,9 +443,9 @@ def two_number(p: WorkloadProfile, workers: int) -> Range:
 
 def floor(p: WorkloadProfile) -> float:
     """The chain floor in seconds (docs/model.md §2): driver time plus the longest chain of parent-linked completed
-    stages, each at its longest task. No worker count runs faster if those tasks don't shrink; stages with no
-    dependency between them may overlap, so their longest tasks don't add. Weak: the profile keeps completed stages
-    only, so a stage whose parents were skipped starts a new chain. Reported beside the forecast, never used to decide."""
+    stages, each at its longest task. No worker count runs faster if those tasks don't shrink; stages with no dependency
+    between them may overlap, so their longest tasks don't add. Weak: the profile keeps completed stages only, so a
+    stage whose parents were skipped starts a new chain. Reported beside the forecast, never used to decide."""
     done, memo = {s.id: s for s in p.stages if s.tasks_done}, {}
 
     def chain(i):
@@ -542,11 +548,12 @@ def decide(
     forecast: Callable[[Config], Range] | None = None,
     guard_cost: bool = False,
 ) -> Decision:
-    """The worker-count decision (docs/model.md §4), the one `tula recommend`, evaluate() and the benchmark replays make.
-    From the job's runs at its current config, every allowed count and the current one is forecast with only the worker
-    count changed: by two_number() (the median over the runs of each end of the range), by the stage estimator kept for
-    comparison (estimator='stage', a range of zero width), or by `forecast` in a what-if replay. Each is priced on
-    `billing` against C₀, the median cost of the runs, and gets its break-even runtime and both margins at the range end.
+    """The worker-count decision (docs/model.md §4), the one `tula recommend`, evaluate() and the benchmark replays
+    make. From the job's runs at its current config, every allowed count and the current one is forecast with only the
+    worker count changed: by two_number() (the median over the runs of each end of the range), by the stage estimator
+    kept for comparison (estimator='stage', a range of zero width), or by `forecast` in a what-if replay. Each is priced
+    on `billing` against C₀, the median cost of the runs, and gets its break-even runtime and both margins at the range
+    end.
 
     The trial policy is level B: cost compared at the range end, the SLA checked at the range end × (1 + margin), the
     "guarded" runtime. With no margin given it is the grid preset, e^q − 1 for the job's class from `constants`:

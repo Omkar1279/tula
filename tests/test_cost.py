@@ -1,6 +1,7 @@
-"""The cost engine (docs/model.md §4; the worker-count analysis §3.2, §3.6, §7.5 and §7.6): billing bases, their boundaries, the
-current and candidate cost, break-even runtime, savings and affordable slowdown, checked against the worker-count analysis's worked
-examples, the original worked example, exact arithmetic and floats. Runtimes here are inputs, never forecasts."""
+"""The cost engine (docs/model.md §4; the worker-count analysis §3.2, §3.6, §7.5 and §7.6): billing bases, their
+boundaries, the current and candidate cost, break-even runtime, savings and affordable slowdown, checked against the
+worker-count analysis's worked examples, the original worked example, exact arithmetic and floats. Runtimes here are
+inputs, never forecasts."""
 
 from fractions import Fraction
 
@@ -129,7 +130,8 @@ def test_unpriced_types_and_the_master():
 )
 def test_break_even_exactly(b):
     """In exact fractions, through the same code: the cost at T_be is C0, a rational epsilon either side is cheaper or
-    dearer, and T_be is the closed form ((N0 + r)(T0 + overhead) / (N + r)) − overhead, with r = master / worker price."""
+    dearer, and T_be is the closed form ((N0 + r)(T0 + overhead) / (N + r)) − overhead, with r = master / worker
+    price."""
     q = {
         **prices,
         "minimum_seconds": Fraction(60),
@@ -170,7 +172,8 @@ def test_break_even_in_floats():
 
 
 def test_meeting_the_deadline_can_lose_money():
-    """Each count below meets its runtime limit and costs more than now: the deadline and the saving are separate checks."""
+    """Each count below meets its runtime limit and costs more than now: the deadline and the saving are separate
+    checks."""
     c0 = model.cost(six, T0, prices, WINDOW)
     eight, sla = 41.5, 85  # the worker-count analysis §10: 8 workers' point estimate meets --sla 85s
     # It meets the SLA past break-even: 18% dearer than now.

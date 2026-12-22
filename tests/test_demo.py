@@ -1,6 +1,6 @@
-"""The offline demo, examples/demo: its two logs are Dataproc grid runs holding only what Tula reads; replaying the trial
-moves its clock and nothing else; and its README's commands run the whole workflow through the public CLI, twice, without
-touching another history. Golden transcript: set TULA_REGEN=1 after a deliberate change and review the diff."""
+"""The offline demo, examples/demo: its two logs are Dataproc grid runs holding only what Tula reads; replaying the
+trial moves its clock and nothing else; and its README's commands run the whole workflow through the public CLI, twice,
+without touching another history. Golden transcript: set TULA_REGEN=1 after a deliberate change and review the diff."""
 
 import contextlib, hashlib, io, json, os, re, runpy, shutil
 from pathlib import Path
@@ -70,7 +70,8 @@ def test_the_demo_logs_hold_only_what_tula_reads():
 
 
 def demo_copy(tmp_path) -> Path:
-    """examples/demo copied under a folder that holds someone's own tula.toml and tula.db, which no demo step may touch."""
+    """examples/demo copied under a folder that holds someone's own tula.toml and tula.db, which no demo step may
+    touch."""
     shutil.copytree(DEMO, tmp_path / "examples/demo", ignore=shutil.ignore_patterns("work", "*.db", "__pycache__"))
     (tmp_path / "tula.toml").write_text('db = "tula.db"\nbilling = "lifecycle"\ncluster_overhead_s = 99\n')
     (tmp_path / "tula.db").write_bytes(b"someone's own history")

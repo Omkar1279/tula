@@ -1,6 +1,7 @@
-"""The worker-count decision from the first log (docs/model.md §4; the worker-count analysis §3, §7.5, §7.8 and §9.2; the worker-count decision contract).
-The closed forms are checked in exact arithmetic, apart from model.cost. model.decide is checked against brute-force
-enumeration on the 81 grid runs, the worked example, its edge cases and inputs it can't use."""
+"""The worker-count decision from the first log (docs/model.md §4; the worker-count analysis §3, §7.5, §7.8 and §9.2;
+the worker-count decision contract). The closed forms are checked in exact arithmetic, apart from model.cost.
+model.decide is checked against brute-force enumeration on the 81 grid runs, the worked example, its edge cases and
+inputs it can't use."""
 
 import math, random
 from fractions import Fraction as Q
@@ -26,15 +27,16 @@ def node_hour(t="n2-standard-4"):
 
 
 def brute(T, rate, sla, allowed, n0, overhead=0, minimum=0):
-    """The cheapest allowed count by enumeration, in exact arithmetic: T(n) and rate(n) are exact, billed max(T + overhead,
-    minimum), the SLA checked at T, and ties to the lower runtime, then the smaller change, then fewer workers, as
-    decide() breaks them."""
+    """The cheapest allowed count by enumeration, in exact arithmetic: T(n) and rate(n) are exact, billed max(T +
+    overhead, minimum), the SLA checked at T, and ties to the lower runtime, then the smaller change, then fewer
+    workers, as decide() breaks them."""
     ok = [n for n in allowed if sla is None or T(n) <= sla]
     return min(ok, key=lambda n: (rate(n) * max(T(n) + overhead, minimum), T(n), abs(n - n0), n), default=None)
 
 
 def bracket(n_star_squared, feasible, cost):
-    """H5: the cheaper of the nearest feasible counts on each side of N* (the worker-count analysis §7.5), N* given by its square."""
+    """H5: the cheaper of the nearest feasible counts on each side of N* (the worker-count analysis §7.5), N* given by
+    its square."""
     below = [n for n in feasible if n * n <= n_star_squared]
     above = [n for n in feasible if n * n >= n_star_squared]
     return min([x for x in (max(below, default=None), min(above, default=None)) if x is not None], key=cost)
@@ -102,8 +104,9 @@ def test_the_sla_is_met_from_n_sla_up():
 
 
 def test_the_bracket_rule_matches_enumeration_on_restricted_counts():
-    """H5 (the worker-count analysis §7.5, C2): with C convex, the cheapest of the counts that meet the SLA is the cheaper of the two
-    nearest each side of N*, on contiguous, {2, 4, 6}, even and gapped sets, window and lifecycle billing."""
+    """H5 (the worker-count analysis §7.5, C2): with C convex, the cheapest of the counts that meet the SLA is the
+    cheaper of the two nearest each side of N*, on contiguous, {2, 4, 6}, even and gapped sets, window and lifecycle
+    billing."""
     rng = random.Random(7)
     for _ in range(1500):
         B, A, r = Q(rng.randint(1, 400), 4), Q(rng.randint(1, 8000), 4), Q(rng.randint(0, 12), 4)
@@ -130,7 +133,8 @@ def test_decide_matches_brute_force_on_every_grid_run(billing, price_file):
     """Each of the 81 runs alone, every count from 1 to 3 N₀, SLAs from none to 4 T₀: 486 decisions per basis, the
     platform minimum of 2 workers on the price file's bases. T(N) is computed here, exactly, from the run's task times;
     no float near-tie occurs. The optimum is the cheapest count at the point estimate with no margin; the trial the
-    cheapest smaller count at the range end with the grid margin; N_SLA and N_econ as in the worker-count analysis §7.5."""
+    cheapest smaller count at the range end with the grid margin; N_SLA and N_econ as in the worker-count analysis
+    §7.5."""
     ovh, minimum = model.billed_terms(billing, price_file)
     for p in runs:
         s, n0, W, F, _, _ = numbers(p)
@@ -443,8 +447,8 @@ def test_billing_minimum_counterexample():
 
 
 def test_the_saving_sign_test_fails_where_a_floor_binds():
-    """N N₀ B > A r decides the sign of a downsizing saving only where no floor or minimum binds (the replay analysis §1): with
-    a floor F binding at both counts, ΔC = (N − N₀) F, a saving whatever the test says."""
+    """N N₀ B > A r decides the sign of a downsizing saving only where no floor or minimum binds (the replay analysis
+    §1): with a floor F binding at both counts, ΔC = (N − N₀) F, a saving whatever the test says."""
     B, A, r, n0, n, F = Q(1), Q(100), Q(1), 4, 2, Q(60)
     C = lambda k: (k + r) * max(B + A / k, F)
     assert F > B + A / n and C(n) == 180 < C(n0) == 300 and not n * n0 * B > A * r

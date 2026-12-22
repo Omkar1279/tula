@@ -126,6 +126,7 @@ def _clock(t0: float):
 
 
 def _basis(b: model.Billing, prices: dict) -> str:
+    """The billing basis in words, with its minimum billed time per node."""
     overhead, minimum = model.billed_terms(b, prices)
     what = {
         "window": "the application's runtime, on a cluster that runs anyway",
@@ -220,9 +221,9 @@ def _priced_otherwise(src: dict, billing: model.Billing, prices: dict) -> list[s
 
 
 def _score(row: tuple, billing: model.Billing, prices: dict) -> str:
-    """A stored prediction and what checked it: what was estimated, what was measured, and what that verifies. A
-    what-if that tula predict stored before what-ifs became read-only shows its point and empirical bound, never a
-    range. The trial's cost is priced now, and compared with the baseline only on the basis and prices it was made on."""
+    """A stored prediction and what checked it: what was estimated, what was measured, and what that verifies. A what-if
+    that tula predict stored before what-ifs became read-only shows its point and empirical bound, never a range. The
+    trial's cost is priced now, and compared with the baseline only on the basis and prices it was made on."""
     pid, _, kind, status, config, p50, p95, _, actual, _, changed, current, sources = row
     c, src, (t, _) = msgspec.json.decode(config, type=Config), json.loads(sources), _clock(p50)
     low, high, sla = *src.get("range", (p50, p95)), src.get("sla_s")
@@ -582,6 +583,7 @@ def _counts(c: Config, d: model.Decision, trial: dict | None, sla: float | None,
 
 
 def _risks(job: str, d: model.Decision, sla: float | None, trial: dict | None, cls: str, runs: int, t) -> None:
+    """What could make the decision wrong, then the evidence it rests on."""
     risks = []
     if trial and trial["break_even"] < sla:
         risk = (
@@ -609,6 +611,7 @@ def _risks(job: str, d: model.Decision, sla: float | None, trial: dict | None, c
 
 
 def _verified(con, job: str, t) -> None:
+    """How many of the job's trials have been checked, and how the latest one went."""
     done = [r for r in store.predictions(con, job) if r[3] in ("scored", "failed")]
     if not done:
         typer.echo(
@@ -629,6 +632,7 @@ def _verified(con, job: str, t) -> None:
 
 
 def _explain(d: model.Decision, b: model.Billing, prices: dict, sla: float | None, t) -> None:
+    """recommend --explain: how each number is made, then every count's numbers and its first rejection."""
     a = d.analysis
     overhead, minimum = model.billed_terms(b, prices)
     typer.echo("\nhow these numbers are made (docs/model.md)")
