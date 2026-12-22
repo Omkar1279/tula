@@ -148,6 +148,7 @@ _EVENTS = (
     | TaskEnd
 )
 _decode = msgspec.json.Decoder(_EVENTS).decode
+_DATABRICKS = b'{"Event":"DBCEventLoggingListenerMetadata"'  # the first event of a Databricks log
 _WANTED = tuple(b'{"Event":"%s"' % e.__struct_config__.tag.encode() for e in get_args(_EVENTS))
 # One row per successful task: run time, the Stage fields that are sums over tasks, then peak memory.
 _SUMS = (
@@ -226,6 +227,8 @@ def collect(files: list[Path], instance_type: str | None = None) -> WorkloadProf
     bad_times = undecodable = records = peak = failed_jobs = 0
     for line in _lines(files):
         if not line.startswith(_WANTED):
+            if line.startswith(_DATABRICKS):
+                raise ValueError("a Databricks log, which Tula doesn't support yet: it never says how the run ended")
             continue
         try:
             ev = _decode(line)
