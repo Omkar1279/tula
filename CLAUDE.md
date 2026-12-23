@@ -10,7 +10,7 @@ Tula predicts what a Spark job will cost under another configuration and checks 
 
 Simple first, then fewer lines of code, then optimisation. Never trade simplicity for fewer lines, or either for speed.
 
-- A few flat modules in `src/tula/`, one job each: `schema.py`, `spark.py`, `runtime.py`, `stage.py`, `cost.py`, `decision.py`, `evaluation.py`, `store.py`, `report.py` and `cli.py`, plus the plugin seams `plugins.py` and their contract checks `testing.py`. `model.py` only re-exports their names. Add a module only for a new job, and an abstraction or plugin seam only when a second use needs it.
+- A few flat modules in `src/tula/`, one job each. Add a module only for a new job, and an abstraction or plugin seam only when a second use needs it.
 - Few dependencies (msgspec, numpy, typer, zstandard). Prefer the standard library, or one library that does several jobs.
 - Prefer declarative code when it is also shorter, such as msgspec structs whose field names spell Spark's JSON keys.
 - Cut code that duplicates another check. Keep correctness checks, the history's schema check, the privacy rules and idempotent ingest even when they cost lines. The privacy rules: never decode SQL text or plans, and store no raw Spark settings.
@@ -31,16 +31,9 @@ Simple first, then fewer lines of code, then optimisation. Never trade simplicit
 
 ## Architecture
 
-- **The flow.** Event logs → `spark.collect` → `WorkloadProfile` (`schema.py`) → `store.add_run` → `decision.decide` → `store.add_prediction`. `add_run` inserts or ignores by app id, so ingesting twice changes nothing, and it scores the prediction that the run is a trial of.
-- **`cli.py` resolves settings and prints; `report.py` words the reports.** Messages are grouped at the top of `report.py` (`ERRORS`, `HINTS`, `NEXT`, `RISKS`), and each part of a report is a function that returns its text. Every runtime, cost and decision comes from the calculation modules. The golden reports check that `recommend` prints nothing `decide()` didn't compute.
-- **One decision path.** `decision.decide` serves `tula recommend` and `evaluation.evaluate`, the benchmark decision check. Defaults differ: `decide` uses the `two-number` estimator; `evaluate` keeps the `stage` estimator for that benchmark comparison. `tula predict` is hidden and deprecated; `recommend --dry-run` replaces it. It records nothing and opens the history read-only. A worker count alone prints `decide()`'s numbers; a machine-type or partition what-if uses the `stage` estimator.
-- **Trial matching.** A run is the trial of the latest prediction made before it started with the same job and `Config.hash()`. Only one prediction per (job, config hash) is open at a time. A run under `MIN_COMPLETENESS` (0.99) marks its trial failed. Adding or changing a `Config` field changes every hash.
-- **Read-only exploring.** Only `ingest`, and `recommend` without `--dry-run`, open the history for writing. Every other command opens SQLite with `?mode=ro`, and a read-only open never creates a file.
-- **The history's schema.** `store.connect` checks an existing file (version 2, its columns, foreign keys and indexes, no triggers) before anything writes, and refuses an unsupported one unchanged with `UnsupportedSchemaError`.
-- **Savings are compared like for like.** A trial prediction records its billing basis, price source, price fingerprint, master type and cluster overhead. A trial priced on anything else, or on unrecorded terms, claims no saving.
-- **Plugins.** Collectors, price providers and engine adapters load by entry point (`tula.collectors`, `tula.prices`, `tula.adapters` in `pyproject.toml`). The first-party ones register the same way.
-- **Data.** `src/tula/data/prices/*.toml` holds list prices and platform terms; `instances/gcp.toml` holds measured machine factors. `constants.toml` and `instances/gcp.toml` are fitted from benchmark grids; don't hand-edit them.
-- **Where it is documented.** `docs/model.md` gives the mathematics, `docs/configuration.md` the settings and `docs/limitations.md` the limits.
+`docs/architecture.md` maps the modules and lists the rules that must hold. Update it with any change that moves a job between files.
+
+@docs/architecture.md
 
 ## Development
 

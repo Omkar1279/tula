@@ -1,6 +1,6 @@
 # Invariants
 
-A refactor changes none of the behaviour below, and neither do the rules in CLAUDE.md's "Architecture" section. To change any of it on purpose, the change has to be the point of the work, and the commit says why.
+A refactor changes none of the behaviour below, and neither do the "Rules that must hold" in `docs/architecture.md`. To change any of it on purpose, the change has to be the point of the work, and the commit says why.
 
 ## Numbers
 

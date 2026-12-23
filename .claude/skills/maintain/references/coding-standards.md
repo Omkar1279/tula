@@ -12,7 +12,7 @@ Before keeping a line, ask three questions:
 
 ## Python in this repository
 
-- **Records.** Use `msgspec.Struct` for stored documents and `NamedTuple` for small immutable results. Use plain functions for behaviour. Add a class only for a plugin.
+- **Records.** Use `msgspec.Struct` for stored documents and `NamedTuple` for small immutable results. Use plain functions for behaviour. Otherwise add a class only for a plugin, or for state that builds up over many events, as `_Log` does in `spark.py`.
 - **Control flow.**
   - Prefer an early return to nesting.
   - Use a chained conditional expression only for a priority list of short values, like the workload class in `WorkloadProfile.shape()`. Otherwise use `if`/`elif`.
