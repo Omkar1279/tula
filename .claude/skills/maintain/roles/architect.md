@@ -9,9 +9,11 @@ Before touching any line inside a function, check that every module, abstraction
    - `spark.py` reads event logs.
    - `model.py` holds the arithmetic and the decision.
    - `store.py` holds the history.
+   - `report.py` words the reports.
    - `cli.py` resolves settings and prints.
 2. **Check the dependency direction.**
-   - `cli` imports `model`, `store` and `plugins`.
+   - `cli` imports `model`, `store`, `plugins` and `report`.
+   - `report` imports `model` and `schema`.
    - `store` imports `model` and `schema`.
    - `model` imports `schema` and `spark`'s constants.
    - `spark` imports `schema`, and imports `model` only inside `SparkAdapter`.

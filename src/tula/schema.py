@@ -1,7 +1,9 @@
 """Tula's documents: a Run's body is a WorkloadProfile, and Config is the value runs and predictions share."""
 
 import hashlib
+import json
 from pathlib import Path
+from typing import NamedTuple
 
 import msgspec
 
@@ -122,3 +124,67 @@ class Settings(msgspec.Struct, kw_only=True, forbid_unknown_fields=True):
     @classmethod
     def load(cls, path) -> "Settings":
         return msgspec.toml.decode(Path(path).read_bytes(), type=cls) if Path(path).exists() else cls()
+
+
+class Prediction(NamedTuple):
+    """A stored prediction, in store.predictions' column order, and the run that checked it."""
+
+    id: str
+    job: str
+    kind: str  # 'recommend' (a trial), or 'predict' (a what-if stored before 0.1)
+    status: str  # 'open', 'scored', 'failed' or 'superseded'
+    config_json: str
+    p50_s: float  # the point estimate
+    p95_s: float  # a trial's guarded runtime, a what-if's empirical bound
+    cost: float | None
+    actual_s: float | None
+    actual_cost: float | None
+    conditions_json: str | None
+    cost_current: float | None  # the baseline cost when it was made
+    sources_json: str
+
+    @property
+    def config(self) -> Config:
+        return msgspec.json.decode(self.config_json, type=Config)
+
+    @property
+    def sources(self) -> dict:
+        """What it was made on: the estimate's range, the SLA, the billing and the prices."""
+        return json.loads(self.sources_json)
+
+    @property
+    def sla_s(self) -> float | None:
+        return self.sources.get("sla_s")
+
+    @property
+    def range_s(self) -> tuple[float, float]:
+        low, high = self.sources.get("range", (self.p50_s, self.p95_s))
+        return low, high
+
+    @property
+    def changes(self) -> list[str]:
+        """What changed between its basis and the run that checked it, or that run's problems when it failed."""
+        return json.loads(self.conditions_json or "[]")
+
+    @property
+    def checked(self) -> bool:
+        return self.status in ("scored", "failed")
+
+    @property
+    def held(self) -> bool:
+        """Scored by a run with nothing else changed."""
+        return self.status == "scored" and not self.changes
+
+    @property
+    def in_range(self) -> bool:
+        low, high = self.range_s
+        return low <= self.actual_s <= high
+
+    @property
+    def covered(self) -> bool:
+        return self.actual_s <= self.p95_s
+
+    @property
+    def error(self) -> float:
+        """The point estimate's absolute error, as a share of the actual runtime."""
+        return abs(self.p50_s - self.actual_s) / self.actual_s

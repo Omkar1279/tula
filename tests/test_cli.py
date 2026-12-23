@@ -12,7 +12,7 @@ import typer
 from msgspec.structs import replace
 from typer.testing import CliRunner
 
-from tula import cli, model, spark, store
+from tula import cli, model, report, spark, store
 from tula.cli import app
 from tula.schema import WorkloadProfile
 
@@ -186,7 +186,7 @@ def test_the_cli_shows_the_library_decision_on_every_basis(tmp_path, basis, marg
             "margin": d.analysis["margin"],
             "billing": basis,
         }
-        assert saved["price_fingerprint"] == cli._price_fingerprint(prices)
+        assert saved["price_fingerprint"] == report.price_fingerprint(prices)
         assert saved["master"] == BASES[basis].master
         assert saved["cluster_overhead_s"] == BASES[basis].overhead_s
 
@@ -447,11 +447,11 @@ def test_every_command_gives_a_worker_count_the_same_forecast(tmp_path, basis):
     )
     agrees(real, d), agrees(dry, d)
     assert dry.split("\ndry run   nothing stored.")[0] == real.split("\nverify\n")[0]
-    t, f4 = cli._clock(SOURCE.runtime_s)[0], "${:.4f}".format
+    t, f4 = report.clock(SOURCE.runtime_s), "${:.4f}".format
     for r in d.rows:
         out = run(app, ["predict", "grid_shuffle", "--workers", str(r["workers"]), "--config", str(config)]).output
-        assert cli.span(r["low"], r["high"], t, " to ") + f", point {t(r['point'])} (two-number estimate" in out
-        assert cli.span(r["cost_point"], r["cost"], f4, " to ") + " per run" in out
+        assert report.span(r["low"], r["high"], t, " to ") + f", point {t(r['point'])} (two-number estimate" in out
+        assert report.span(r["cost_point"], r["cost"], f4, " to ") + " per run" in out
         two = model.two_number(SOURCE, r["workers"])
         assert (r["point"], r["low"], r["high"]) == (two.point, two.low, two.high)
     out = run(app, ["predict", "grid_shuffle", "--machine", "n2-standard-8", "--config", str(config)]).output

@@ -11,7 +11,7 @@ from pathlib import Path
 import msgspec
 
 from . import model
-from .schema import WorkloadProfile
+from .schema import Prediction, WorkloadProfile
 
 _DDL = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -256,14 +256,15 @@ def add_prediction(
     return pid
 
 
-def predictions(db: sqlite3.Connection, job: str | None = None, scored_app_id: str | None = None) -> list[tuple]:
+def predictions(db: sqlite3.Connection, job: str | None = None, scored_app_id: str | None = None) -> list[Prediction]:
     """Stored predictions, oldest first: all of them, one job's, or the ones a run scored or closed as failed."""
-    return db.execute(
+    rows = db.execute(
         "SELECT id, job, kind, status, config, runtime_p50_s, runtime_p95_s, cost, actual_runtime_s, "
         "actual_cost, conditions, cost_current, input_files FROM predictions WHERE (?1 IS NULL OR job = ?1) "
         "AND (?2 IS NULL OR scored_app_id = ?2) ORDER BY created_at, rowid",
         (job, scored_app_id),
-    ).fetchall()
+    )
+    return [Prediction(*r) for r in rows]
 
 
 def runs(db: sqlite3.Connection, ids: list[str] | None = None) -> list[WorkloadProfile]:

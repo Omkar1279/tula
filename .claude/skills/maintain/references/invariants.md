@@ -39,13 +39,14 @@ A refactor changes none of the behaviour below, and neither do the rules in CLAU
   - `Settings` refuses unknown keys.
 - **SQLite.**
   - The `_DDL` column order is fixed, because `INSERT` is positional, and so is `PRAGMA user_version = 2`.
-  - `store.predictions` returns tuples in a column order that `cli.py` indexes by position.
+  - `store.predictions` returns `schema.Prediction` tuples: their fields follow the `SELECT`'s column order, and tests
+    index them by position.
 - **`Decision`.**
   - Its field order is fixed; tests unpack it as a 6-tuple.
   - Its verdict strings are fixed.
   - Its row keys are fixed.
   - `evidence` is split on `"; "`.
-  - `cli.HINTS` matches substrings of `decide()`'s `why`.
+  - `report.HINTS` matches substrings of `decide()`'s `why`.
 
 ## Safety checks
 
