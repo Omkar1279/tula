@@ -28,7 +28,7 @@ def basis(profiles: list[WorkloadProfile], job: str) -> list[WorkloadProfile]:
 
 def conditions(basis_runs: list[WorkloadProfile], run: WorkloadProfile) -> list[str]:
     """What changed between a prediction's basis runs and the run that scores it; empty when conditions held. Only
-    scores where they held feed the job's own p95 bound. Thresholds are starting values."""
+    trials where they held count towards forecast accuracy and savings. Thresholds are starting values."""
     inputs, shape = [p.input_bytes for p in basis_runs], run.shape()
     ratio = float(np.median([p.shape()["shuffle_ratio"] for p in basis_runs]))
     low, high = CONDITIONS["input_low"] * min(inputs), CONDITIONS["input_high"] * max(inputs)
