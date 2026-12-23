@@ -7,7 +7,8 @@ from msgspec.structs import replace
 
 from tula import spark
 from tula.runtime import MIN_COMPLETENESS
-from tula.schema import WorkloadProfile, data
+from tula.cost import Billing, terms
+from tula.schema import Prediction, WorkloadProfile, data
 
 ROOT = Path(__file__).parents[1]
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -54,3 +55,23 @@ def numbers(p):
     )
     W, F = sum(x.task_time_s[3] - x.first_wave_s for x in done), sum(x.first_wave_s for x in done)
     return s, n0, W, F, p.runtime_s - W / (s * n0), p.runtime_s - (W + F) / (s * n0)
+
+
+def prediction(config, **changes) -> Prediction:
+    """A prediction of the fixture shuffle job for a trial at `config`, with made-up numbers."""
+    made = {
+        "job": p.job,
+        "based_on": ["x"],
+        "point_s": 60.0,
+        "low_s": 60.0,
+        "high_s": 70.0,
+        "guarded_s": 80.0,
+        "sla_s": 90.0,
+        "margin": 0.1,
+        "cost": 0.02,
+        "baseline_cost": 0.03,
+        "terms": terms(Billing(), prices),
+        "constants": constants["source"],
+        "tula_version": "test",
+    }
+    return Prediction(config=config, **{**made, **changes})

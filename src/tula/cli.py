@@ -13,12 +13,12 @@ import typer
 from msgspec.structs import replace
 
 from . import plugins, report, store
-from .cost import Billing, billed_terms, cost
+from .cost import Billing, billed_terms, terms
 from .decision import decide
 from .evaluation import backtest, held_out
 from .report import ERRORS
 from .runtime import MIN_COMPLETENESS, basis
-from .schema import Config, Job, Settings, WorkloadProfile, data
+from .schema import Job, Prediction, Settings, WorkloadProfile, data
 
 app = typer.Typer(
     add_completion=False,
@@ -213,14 +213,14 @@ def _with_machine(s: Session, p: WorkloadProfile, config: Path) -> WorkloadProfi
 
 def _store_run(s: Session, p: WorkloadProfile) -> bool:
     """Store one run and show it with the predictions it checks. False when it was stored already."""
-    before = store.trial(s.history, p)  # the prediction this run is a trial of, and the run that checks it until now
-    new = store.add_run(s.history, p, cost(p.config, p.runtime_s, s.prices, s.billing))
+    before = store.trial_of(s.history, p)  # the prediction this run is a trial of, and what checked it until now
+    new = store.add_run(s.history, p)
     typer.echo(report.ingested(p, new))
     if new:
-        for scored in store.predictions(s.history, scored_app_id=p.app_id):
+        for scored in store.predictions(s.history, checked_by=p.app_id):
             typer.echo(report.score(scored, s.billing, s.prices))
-        if before and before[1] and before[2]:
-            typer.echo(report.TAKES.format(*before))
+            if before.checked_by:
+                typer.echo(report.TAKES.format(before.id, before.checked_by))
         if why := store.unscored(s.history, p):
             typer.echo(report.CHECKS_NONE.format(why))
     return new
@@ -251,10 +251,10 @@ def recommend(
     if view.trial and dry_run:
         typer.echo(report.DRY_RUN.format(workers=view.d.workers))
     elif view.trial:
-        trial = replace(view.c, workers=view.d.workers)
-        spark_settings = plugins.load("adapters", s.settings.adapter).settings(trial)
-        pid = _store_trial(s, view, trial)
-        typer.echo(report.trial_steps(view, spark_settings, pid, machine_known=bool(s.instance_type(job))))
+        prediction = _trial_prediction(s, view)
+        spark_settings = plugins.load("adapters", s.settings.adapter).settings(prediction.config)
+        store.add_prediction(s.history, prediction)
+        typer.echo(report.trial_steps(view, spark_settings, prediction.id, machine_known=bool(s.instance_type(job))))
 
 
 def _limits(s: Session, config: Path, max_vcpus: int | None) -> tuple[list[int], int | None]:
@@ -291,32 +291,24 @@ def _decide(
     return report.View(p, runs, d, sla, s.billing, s.prices)
 
 
-def _store_trial(s: Session, v: report.View, trial: Config) -> str:
-    """Record the count to test as the job's trial prediction, with the terms its saving can later be compared on."""
-    row, analysis = v.trial, v.d.analysis
-    return store.add_prediction(
-        s.history,
-        v.p.job,
-        "recommend",
-        trial,
-        [p.app_id for p in v.runs],
-        v.runs[0].input_bytes,
-        row["point"],
-        row["guarded"],
-        row["cost_point"],
-        analysis["baseline_cost"],
-        {
-            "prices": s.prices["source"],
-            "constants": s.constants["source"],
-            "estimate": "two-number",
-            "range": [row["low"], row["high"]],
-            "sla_s": v.sla,
-            "margin": analysis["margin"],
-            "billing": s.billing.basis,
-            "price_fingerprint": report.price_fingerprint(s.prices),
-            "master": s.billing.master,
-            "cluster_overhead_s": s.billing.overhead_s,
-        },
+def _trial_prediction(s: Session, v: report.View) -> Prediction:
+    """The count to test, as a prediction for its trial to check."""
+    row = v.trial
+    return Prediction(
+        job=v.p.job,
+        config=replace(v.c, workers=v.d.workers),
+        based_on=[p.app_id for p in v.runs],
+        point_s=row["point"],
+        low_s=row["low"],
+        high_s=row["high"],
+        guarded_s=row["guarded"],
+        sla_s=v.sla,
+        margin=v.d.analysis["margin"],
+        cost=row["cost_point"],
+        baseline_cost=v.d.analysis["baseline_cost"],
+        terms=terms(s.billing, s.prices),
+        constants=s.constants["source"],
+        tula_version=package_version("tula"),
     )
 
 

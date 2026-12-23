@@ -58,10 +58,11 @@ Each module's tests are in the file named after it, and the data they share is i
 
 - **One decision path.** `decision.decide` serves `tula recommend` and `evaluation.evaluate`, the benchmark decision check. Defaults differ: `decide` uses the `two-number` estimator; `evaluate` keeps the `stage` estimator for that benchmark comparison. The golden reports check that `recommend` prints nothing `decide()` didn't compute.
 - **Trial matching.** A run is the trial of the latest prediction made before it started with the same job and `Config.hash()`. Only one prediction per (job, config hash) is open at a time. A run under `MIN_COMPLETENESS` (0.99) marks its trial failed. Adding or changing a `Config` field changes every hash.
+- **Predictions are kept as made.** A `Prediction` is stored once as JSON; the columns beside it hold what became of it, and only the run that checks it, or a newer prediction, changes them.
 - **Ingesting twice changes nothing.** `store.add_run` inserts or ignores by application id.
 - **Read-only exploring.** Only `ingest`, and `recommend` without `--dry-run`, open the history for writing. Every other command opens SQLite with `?mode=ro`, and a read-only open never creates a file.
-- **The history's schema.** `store.connect` checks an existing file (version 2, its columns, foreign keys and indexes, no triggers) before anything writes, and refuses an unsupported one unchanged with `UnsupportedSchemaError`.
-- **Savings are compared like for like.** A trial prediction records its billing basis, price source, price fingerprint, master type and cluster overhead. A trial priced on anything else, or on unrecorded terms, claims no saving.
+- **The history's schema.** `store.connect` checks an existing file (version 3, its columns, foreign keys and indexes, no triggers) before anything writes, and refuses an unsupported one unchanged with `UnsupportedSchemaError`.
+- **Savings are compared like for like.** A trial prediction records its billing basis, price source, price fingerprint, master type and cluster overhead. A trial priced on anything else claims no saving.
 - **Privacy.** SQL text and plans in an event log are never decoded, and raw Spark settings are never stored.
 - **Plugins.** Collectors, price providers and engine adapters load by entry point (`tula.collectors`, `tula.prices`, `tula.adapters` in `pyproject.toml`). The first-party ones register the same way.
 - **Fitted data.** `data/constants.toml` and `data/instances/gcp.toml` are fitted from benchmark grids; don't hand-edit them.

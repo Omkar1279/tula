@@ -15,7 +15,7 @@ from tula import spark, store
 from tula.cli import app
 from tula.runtime import basis, conditions, two_number
 
-from samples import FIXTURES, LOGS, profiles
+from samples import FIXTURES, LOGS, prediction, profiles
 
 
 def log_file(job: str) -> Path:  # the Spark 3.5 log, a single plain file, of one fixture job
@@ -130,7 +130,7 @@ def test_an_aborted_trial_is_a_failed_trial(tmp_path):
     """An abort ends early, so its runtime would look fast and cheap."""
     p = replace(spark.collect([edited(tmp_path, abort)]), started_at="2999-01-01T00:00:00+00:00")
     db = store.connect(tmp_path / "tula.db")
-    store.add_prediction(db, p.job, "recommend", p.config, ["x"], 1e9, 60.0, 80.0, 0.02, 0.03, {})
+    store.add_prediction(db, prediction(p.config))
     store.add_run(db, p)
     assert db.execute("SELECT status, actual_runtime_s FROM predictions").fetchall() == [("failed", None)]
 

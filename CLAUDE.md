@@ -20,6 +20,7 @@ Simple first, then fewer lines of code, then optimisation. Never trade simplicit
 
 - **One core idea: a checked prediction.** Every feature is built from Config, Run, Prediction and Score. A feature that needs another primitive is out of scope.
 - **Keep the alpha small.** A change of behaviour or scope that is substantial starts as an issue (`CONTRIBUTING.md`).
+- **No backward compatibility in the alpha.** Replace old code, commands and stored formats outright: no re-exports, deprecated aliases or migrations. A changed history format raises `store.VERSION`, and old files are refused unchanged.
 - **Tula is read-only.** It never writes to production.
 - **Public files cite only public material.** Code, tests, fixtures and docs in Git name no private note, plan or benchmark path. Use the published terms: "validation check", "benchmark decision check", "the supported worker-count trial".
 

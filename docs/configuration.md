@@ -23,4 +23,4 @@ sla_s = 7200
 
 A command-line value takes precedence over the matching `tula.toml` setting. Job-specific SLA and instance type override global defaults; `ingest --instance-type` overrides both. `recommend --sla` and `--margin` override the configured SLA and empirical default margin. `--db` selects a separate history. `--dry-run` and `accuracy` open that history read-only. Keep configuration and database paths explicit when running more than one job or environment.
 
-Only the version 2 SQLite history schema is supported. Tula checks existing files before write commands and read-only commands, and refuses older or structurally different schemas without changing them. Keep an old database as a backup and reingest its event logs into a new `--db` path; Tula does not migrate historical predictions automatically.
+Only the version 3 SQLite history schema is supported. Tula checks existing files before write commands and read-only commands, and refuses older or structurally different schemas without changing them. Keep an old database as a backup and reingest its event logs into a new `--db` path; Tula does not migrate historical predictions automatically.

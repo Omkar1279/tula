@@ -38,9 +38,10 @@ A refactor changes none of the behaviour below, and neither do the "Rules that m
   - Profiles live in SQLite and in the golden JSON.
   - `Settings` refuses unknown keys.
 - **SQLite.**
-  - The `_DDL` column order is fixed, because `INSERT` is positional, and so is `PRAGMA user_version = 2`.
-  - `store.predictions` returns `schema.Prediction` tuples: their fields follow the `SELECT`'s column order, and tests
-    index them by position.
+  - The `runs` column order in `_DDL` is fixed, because its `INSERT` is positional. Raise `store.VERSION` with any
+    change to `_DDL`.
+  - A `Prediction` is stored as JSON, as made. The columns after it hold what became of it, and `store.predictions`
+    joins the two.
 - **`Decision`.**
   - Its field order is fixed; tests unpack it as a 6-tuple.
   - Its verdict strings are fixed.
@@ -52,12 +53,12 @@ A refactor changes none of the behaviour below, and neither do the "Rules that m
 
 These protect a user's history and their saving figures. Keep each check, its order and its message.
 
-- **History schema.** `store.connect` checks an existing file before anything writes to it: `user_version` 2, then
+- **History schema.** `store.connect` checks an existing file before anything writes to it: `store.VERSION`, then
   the columns, foreign keys, triggers and indexes of `_DDL`. An unsupported file raises `UnsupportedSchemaError`
   and is left byte-identical. A read-only open never creates a file. `test_store.py` pins this.
-- **Like-for-like savings.** A trial prediction's `input_files` records `billing`, `prices`, `price_fingerprint` (the
-  SHA-256 of the whole price data, not just its source label), `master` and `cluster_overhead_s`. `_priced_otherwise` names every
-  one that differs from today's or is missing, and a trial priced otherwise claims no saving.
+- **Like-for-like savings.** A trial prediction's `Terms` record the billing basis, the price source, the price
+  fingerprint (the SHA-256 of the whole price data, not just its source label), the master type and the cluster
+  overhead. `report.priced_otherwise` names every one that differs from today's, and such a trial claims no saving.
 - **Settings.** `recommend` refuses `workers` below 1 and `max_vcpus` below 1 before it decides anything.
 
 ## Command line

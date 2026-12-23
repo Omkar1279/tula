@@ -1,11 +1,10 @@
 """Tula's documents: a Run's body is a WorkloadProfile, and Config is the value runs and predictions share."""
 
 import hashlib
-import json
 import tomllib
+import uuid
 from importlib.resources import files
 from pathlib import Path
-from typing import NamedTuple
 
 import msgspec
 
@@ -144,49 +143,39 @@ class Settings(msgspec.Struct, kw_only=True, forbid_unknown_fields=True):
         return msgspec.toml.decode(Path(path).read_bytes(), type=cls) if Path(path).exists() else cls()
 
 
-class Prediction(NamedTuple):
-    """A stored prediction, in store.predictions' column order, and the run that checked it."""
+class Terms(msgspec.Struct, frozen=True, kw_only=True):
+    """What a cost was priced on. A trial's saving is claimed only on the terms its prediction was made on."""
 
-    id: str
+    billing: str
+    prices: str  # the price file's source
+    price_fingerprint: str  # of its values, which can change under one source
+    master: str | None
+    cluster_overhead_s: float | None
+
+
+class Prediction(msgspec.Struct, kw_only=True, omit_defaults=True):
+    """The forecast for one trial, never changed once made, and what became of it, which the history fills in."""
+
+    id: str = msgspec.field(default_factory=lambda: uuid.uuid4().hex[:8])
     job: str
-    kind: str  # 'recommend' (a trial), or 'predict' (a what-if stored before 0.1)
-    status: str  # 'open', 'scored', 'failed' or 'superseded'
-    config_json: str
-    p50_s: float  # the point estimate
-    p95_s: float  # a trial's guarded runtime, a what-if's empirical bound
-    cost: float | None
-    actual_s: float | None
-    actual_cost: float | None
-    conditions_json: str | None
-    cost_current: float | None  # the baseline cost when it was made
-    sources_json: str
+    config: Config  # the current one with the worker count to test
+    based_on: list[str]  # app ids of the basis runs
+    point_s: float  # the point estimate
+    low_s: float  # the range
+    high_s: float
+    guarded_s: float  # the range end with the margin, checked against the SLA: not a calibrated p95
+    sla_s: float
+    margin: float
+    cost: float  # at the point estimate
+    baseline_cost: float
+    terms: Terms
+    constants: str  # the source of the fitted constants
+    tula_version: str
 
-    @property
-    def config(self) -> Config:
-        return msgspec.json.decode(self.config_json, type=Config)
-
-    @property
-    def sources(self) -> dict:
-        """What it was made on: the estimate's range, the SLA, the billing and the prices."""
-        return json.loads(self.sources_json)
-
-    @property
-    def sla_s(self) -> float | None:
-        return self.sources.get("sla_s")
-
-    @property
-    def range_s(self) -> tuple[float, float]:
-        low, high = self.sources.get("range", (self.p50_s, self.p95_s))
-        return low, high
-
-    @property
-    def changes(self) -> list[str]:
-        """What changed between its basis and the run that checked it, or that run's problems when it failed."""
-        return json.loads(self.conditions_json or "[]")
-
-    @property
-    def checked(self) -> bool:
-        return self.status in ("scored", "failed")
+    status: str = "open"  # or 'scored', 'failed' (its trial is incomplete) or 'superseded' (by a newer one, unchecked)
+    checked_by: str | None = None  # app id of its trial
+    actual_s: float | None = None
+    changes: list[str] = []  # what else changed between the basis and the trial, or a failed trial's problems
 
     @property
     def held(self) -> bool:
@@ -195,14 +184,17 @@ class Prediction(NamedTuple):
 
     @property
     def in_range(self) -> bool:
-        low, high = self.range_s
-        return low <= self.actual_s <= high
+        return self.low_s <= self.actual_s <= self.high_s
 
     @property
     def covered(self) -> bool:
-        return self.actual_s <= self.p95_s
+        return self.actual_s <= self.guarded_s
+
+    @property
+    def met_sla(self) -> bool:
+        return self.actual_s <= self.sla_s
 
     @property
     def error(self) -> float:
         """The point estimate's absolute error, as a share of the actual runtime."""
-        return abs(self.p50_s - self.actual_s) / self.actual_s
+        return abs(self.point_s - self.actual_s) / self.actual_s

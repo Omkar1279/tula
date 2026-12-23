@@ -1,7 +1,7 @@
 """The history: which run checks which prediction, whatever the order the logs arrive in, and an unsupported file is
 refused unchanged."""
 
-import hashlib, json, random, re, sqlite3
+import hashlib, random, re, sqlite3
 
 import pytest
 from msgspec.structs import replace
@@ -10,7 +10,7 @@ from typer.testing import CliRunner
 from tula import store
 from tula.cli import app
 
-from samples import p, four, two
+from samples import p, four, prediction, two
 
 c = replace(p.config, instance_type="n2-standard-4", workers=2)
 
@@ -18,18 +18,20 @@ c = replace(p.config, instance_type="n2-standard-4", workers=2)
 def test_a_prediction_is_scored_once_by_the_next_matching_run(tmp_path):
     db = store.connect(tmp_path / "tula.db")
     run = replace(p, config=c, started_at="2999-01-01T00:00:00+00:00")  # starts after the prediction
-    first = store.add_prediction(db, p.job, "predict", c, ["x"], 1e9, 60.0, 80.0, 0.02, 0.03, {})
-    second = store.add_prediction(db, p.job, "predict", c, ["x"], 1e9, 50.0, 70.0, 0.02, 0.03, {})
-    assert store.add_run(db, run, cost=0.025)
-    rows = {r[0]: r for r in store.predictions(db)}
-    assert rows[first][3] == "superseded" and rows[second][3] == "scored" and rows[second][8] == run.runtime_s
+    store.add_prediction(db, first := prediction(c))
+    store.add_prediction(db, second := prediction(c, point_s=50.0))
+    assert store.add_run(db, run)
+    assert store.predictions(db) == [
+        replace(first, status="superseded"),
+        replace(second, status="scored", checked_by=run.app_id, actual_s=run.runtime_s, changes=["basis runs missing"]),
+    ]
     assert not store.add_run(db, run)  # ingesting the same run again changes nothing
 
 
 def test_duplicate_runs_are_one_observation(tmp_path):
     db = store.connect(tmp_path / "tula.db")
     store.add_run(db, replace(p, app_id="basis", config=four, started_at="2000-01-01T00:00:00+00:00"))
-    store.add_prediction(db, p.job, "predict", two, ["basis"], p.input_bytes, 60.0, 80.0, 0.02, 0.03, {})
+    store.add_prediction(db, prediction(two, based_on=["basis"]))
     run = replace(p, config=two, started_at="2999-01-01T00:00:00+00:00")
     assert store.add_run(db, run) and not store.add_run(db, run)
     assert len(store.runs(db)) == 2
@@ -38,14 +40,14 @@ def test_duplicate_runs_are_one_observation(tmp_path):
 def test_a_run_that_started_before_the_prediction_never_scores_it(tmp_path):
     """No future information: a late-imported earlier run is history, not the trial's outcome."""
     db = store.connect(tmp_path / "tula.db")
-    store.add_prediction(db, p.job, "predict", two, ["x"], 1e9, 60.0, 80.0, 0.02, 0.03, {})
+    store.add_prediction(db, made := prediction(two))
     store.add_run(db, replace(p, config=two, started_at="2000-01-01T00:00:00+00:00"))
-    assert [r[3] for r in store.predictions(db)] == ["open"]
+    assert store.predictions(db) == [made]
 
 
 def test_a_failed_trial_is_not_erased_by_a_later_success(tmp_path):
     db = store.connect(tmp_path / "tula.db")
-    pid = store.add_prediction(db, p.job, "recommend", two, ["x"], 1e9, 60.0, 80.0, 0.02, 0.03, {})
+    store.add_prediction(db, prediction(two))
     store.add_run(
         db,
         replace(
@@ -58,9 +60,8 @@ def test_a_failed_trial_is_not_erased_by_a_later_success(tmp_path):
         ),
     )
     store.add_run(db, replace(p, app_id="retry", config=two, started_at="2999-01-02T00:00:00+00:00"))
-    (row,) = [r for r in store.predictions(db) if r[0] == pid]
-    assert row[3] == "failed" and row[8] is None  # the failure stays; the retry scores nothing
-    assert db.execute("SELECT scored_app_id FROM predictions WHERE id = ?", (pid,)).fetchone()[0] == "crashed"
+    (row,) = store.predictions(db)
+    assert (row.status, row.checked_by, row.actual_s) == ("failed", "crashed", None)  # the retry scores nothing
 
 
 def test_a_failed_trial_holds_when_its_retry_is_ingested_first(tmp_path):
@@ -68,9 +69,9 @@ def test_a_failed_trial_holds_when_its_retry_is_ingested_first(tmp_path):
     (docs/model.md#checking-a-prediction)."""
     db = store.connect(tmp_path / "tula.db")
     store.add_run(db, replace(p, app_id="basis", config=four, started_at="2000-01-01T00:00:00+00:00"))
-    pid = store.add_prediction(db, p.job, "recommend", two, ["basis"], 1e9, 60.0, 80.0, 0.02, 0.03, {})
+    store.add_prediction(db, prediction(two, based_on=["basis"]))
     store.add_run(db, replace(p, app_id="retry", config=two, started_at="2999-01-02T00:00:00+00:00"))
-    assert [r[3] for r in store.predictions(db)] == ["scored"]
+    assert [r.status for r in store.predictions(db)] == ["scored"]
     store.add_run(
         db,
         replace(
@@ -83,32 +84,31 @@ def test_a_failed_trial_holds_when_its_retry_is_ingested_first(tmp_path):
         ),
     )
     (row,) = store.predictions(db)
-    assert row[3] == "failed" and row[8] is None and row[9] is None
-    assert db.execute("SELECT scored_app_id FROM predictions WHERE id = ?", (pid,)).fetchone()[0] == "crashed"
+    assert (row.status, row.checked_by, row.actual_s) == ("failed", "crashed", None)
 
 
 def test_the_earliest_run_scores_a_prediction_whatever_the_ingest_order(tmp_path):
     db = store.connect(tmp_path / "tula.db")
-    store.add_prediction(db, p.job, "predict", two, ["x"], 1e9, 60.0, 80.0, 0.02, 0.03, {})
+    store.add_prediction(db, prediction(two))
     first = replace(p, app_id="first", config=two, started_at="2999-01-01T00:00:00+00:00")
     later = replace(p, app_id="later", config=two, runtime_s=p.runtime_s * 2, started_at="2999-01-02T00:00:00+00:00")
     for run in (later, first, later):
         store.add_run(db, run)
     (row,) = store.predictions(db)
-    assert row[3] == "scored" and row[8] == first.runtime_s
+    assert row.status == "scored" and row.actual_s == first.runtime_s
 
 
 def test_a_trial_already_running_is_scored_after_its_prediction_is_superseded(tmp_path):
     """the prediction-matching analysis's open gap, closed: a newer prediction made while the trial runs doesn't take
     it, since a run checks the latest prediction made before it started."""
     db = store.connect(tmp_path / "tula.db")
-    first = store.add_prediction(db, p.job, "recommend", two, ["x"], 1e9, 60.0, 80.0, 0.02, 0.03, {})
-    db.execute("UPDATE predictions SET created_at = '2999-01-01T00:00:00+00:00' WHERE id = ?", (first,))
-    second = store.add_prediction(db, p.job, "predict", two, ["x"], 1e9, 61.0, 81.0, 0.02, 0.03, {})
-    db.execute("UPDATE predictions SET created_at = '2999-01-03T00:00:00+00:00' WHERE id = ?", (second,))
+    store.add_prediction(db, first := prediction(two))
+    db.execute("UPDATE predictions SET created_at = '2999-01-01T00:00:00+00:00' WHERE id = ?", (first.id,))
+    store.add_prediction(db, second := prediction(two, point_s=61.0))
+    db.execute("UPDATE predictions SET created_at = '2999-01-03T00:00:00+00:00' WHERE id = ?", (second.id,))
     # started in between
     store.add_run(db, replace(p, app_id="trial", config=two, started_at="2999-01-02T00:00:00+00:00"))
-    assert {r[0]: r[3] for r in store.predictions(db)} == {first: "scored", second: "open"}
+    assert {r.id: r.status for r in store.predictions(db)} == {first.id: "scored", second.id: "open"}
 
 
 at = lambda minute: f"2999-01-01T00:{minute:02}:00+00:00"
@@ -148,19 +148,9 @@ def timeline(schedule):
     for kind, name in schedule:
         if kind == "made":
             minute, workers, sla = MADE[name]
-            ids[name] = store.add_prediction(
-                db,
-                p.job,
-                "recommend",
-                replace(four, workers=workers),
-                ["x"],
-                1e9,
-                60.0 + minute,
-                80.0,
-                0.02,
-                0.03,
-                {"sla_s": sla},
-            )
+            made = prediction(replace(four, workers=workers), point_s=60.0 + minute, sla_s=sla)
+            store.add_prediction(db, made)
+            ids[name] = made.id
             db.execute("UPDATE predictions SET created_at = ? WHERE id = ?", (at(minute), ids[name]))
         else:
             app, minute, workers, complete = next(r for r in RAN if r[0] == name)
@@ -182,13 +172,7 @@ def timeline(schedule):
         for r in store.runs(db)
         if (w := store.unscored(db, r))
     }
-    forecasts = {
-        name[i]: tuple(rest)
-        for i, *rest in db.execute(
-            "SELECT id, created_at, config, input_files, runtime_p50_s, runtime_p95_s, cost, cost_current "
-            "FROM predictions"
-        )
-    }
+    forecasts = {name[d.id]: (d.config.workers, d.point_s, d.sla_s) for d in store.predictions(db)}
     return checked, why, forecasts
 
 
@@ -206,9 +190,7 @@ def test_each_run_checks_the_latest_prediction_made_before_it_started_whatever_t
         checked == CHECKED and why.keys() == UNSCORED.keys() and all(why[r].startswith(w) for r, w in UNSCORED.items())
     )
     # as made, scored or not
-    assert {k: (f[0], json.loads(f[2])["sla_s"], f[3:]) for k, f in forecasts.items()} == {
-        k: (at(m), sla, (60.0 + m, 80.0, 0.02, 0.03)) for k, (m, _, sla) in MADE.items()
-    }
+    assert forecasts == {k: (workers, 60.0 + minute, sla) for k, (minute, workers, sla) in MADE.items()}
     rng = random.Random(14)
     for i in range(60):
         runs = rng.sample(ran, len(ran)) if i else ran[::-1]
@@ -223,28 +205,26 @@ def test_pending_predictions_are_matched_after_a_restart(tmp_path):
     """Nothing is held in memory: predictions made by one process are matched by the runs a later one ingests."""
     path = tmp_path / "tula.db"
     with store.connect(path) as db:
-        ids = [
-            store.add_prediction(db, p.job, "recommend", two, ["x"], 1e9, 60.0, 80.0, 0.02, 0.03, {}) for _ in range(2)
-        ]
-        for pid, minute in zip(ids, (1, 3)):
-            db.execute("UPDATE predictions SET created_at = ? WHERE id = ?", (at(minute), pid))
+        for minute in (1, 3):
+            store.add_prediction(db, made := prediction(two))
+            db.execute("UPDATE predictions SET created_at = ? WHERE id = ?", (at(minute), made.id))
     db.close()
     for app_id, minute in [("late", 4), ("trial", 2), ("late", 4)]:
         db = store.connect(path)
         store.add_run(db, replace(p, app_id=app_id, config=two, started_at=at(minute)))
         db.close()
-    assert [(r[3], r[8]) for r in store.predictions(store.connect(path))] == [("scored", p.runtime_s)] * 2
+    assert [(r.status, r.actual_s) for r in store.predictions(store.connect(path))] == [("scored", p.runtime_s)] * 2
 
 
 def test_repeated_ingestion_scores_a_prediction_once(tmp_path):
     db = store.connect(tmp_path / "tula.db")
-    store.add_prediction(db, p.job, "predict", two, ["x"], 1e9, 60.0, 80.0, 0.02, 0.03, {})
+    store.add_prediction(db, prediction(two))
     first = replace(p, app_id="first", config=two, started_at="2999-01-01T00:00:00+00:00")
     later = replace(p, app_id="later", config=two, runtime_s=p.runtime_s * 2, started_at="2999-01-02T00:00:00+00:00")
     for run in (first, first, later, first):
         store.add_run(db, run)
     (row,) = store.predictions(db)
-    assert row[3] == "scored" and row[8] == first.runtime_s
+    assert row.status == "scored" and row.actual_s == first.runtime_s
 
 
 def digest(path):
@@ -254,7 +234,7 @@ def digest(path):
 def test_current_history_is_supported_without_a_schema_write(tmp_path):
     path = tmp_path / "current.db"
     with store.connect(path) as db:
-        assert db.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert db.execute("PRAGMA user_version").fetchone()[0] == store.VERSION
         db.execute(
             "INSERT INTO runs (app_id, job, started_at, runtime_s, config, config_hash, "
             "completeness, profile, profile_version) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -273,11 +253,11 @@ def test_current_history_is_supported_without_a_schema_write(tmp_path):
     "damage, reason",
     [
         ("PRAGMA user_version = 1; DROP TABLE predictions;", "version 1"),
-        ("ALTER TABLE predictions DROP COLUMN cost_current;", "predictions columns"),
+        ("ALTER TABLE predictions DROP COLUMN conditions;", "predictions columns"),
         ("DROP INDEX one_open_prediction;", "predictions indexes"),
         ("CREATE UNIQUE INDEX unexpected_unique ON runs(job);", "runs indexes"),
         ("CREATE TRIGGER erase_history AFTER INSERT ON runs BEGIN DELETE FROM predictions; END;", "unexpected trigger"),
-        ("PRAGMA user_version = 3;", "version 3"),
+        ("PRAGMA user_version = 2;", "version 2"),
     ],
 )
 def test_unsupported_history_is_refused_unchanged(tmp_path, damage, reason):

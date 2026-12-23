@@ -1,12 +1,14 @@
 """What a run costs (docs/model.md#cost-and-break-even): the billing basis, the price of a cluster, break-even and the
 cheapest count in closed form."""
 
+import hashlib
+import json
 import math
 from typing import NamedTuple
 
 import numpy as np
 
-from .schema import Config, WorkloadProfile, data
+from .schema import Config, Terms, WorkloadProfile, data
 
 
 class Billing(NamedTuple):
@@ -34,6 +36,18 @@ def billed_terms(b: Billing, prices: dict) -> tuple[float, float]:
     if b.overhead_s is not None and b.overhead_s < 0:
         raise ValueError(f"overhead_s {b.overhead_s} is negative")
     return b.overhead_s or 0, 0 if b.basis == "window" else prices["minimum_seconds"]
+
+
+def terms(b: Billing, prices: dict) -> Terms:
+    """What costs are priced on today, for a prediction to record and a trial's cost to be compared on."""
+    values = json.dumps(prices, sort_keys=True, separators=(",", ":"), default=str)
+    return Terms(
+        billing=b.basis,
+        prices=prices["source"],
+        price_fingerprint=hashlib.sha256(values.encode()).hexdigest(),
+        master=b.master,
+        cluster_overhead_s=b.overhead_s,
+    )
 
 
 def rate(c: Config, prices: dict, master: str | None = None) -> float | None:

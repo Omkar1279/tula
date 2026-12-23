@@ -2,12 +2,10 @@
 function that returns its text. Every runtime, cost and decision is computed elsewhere; the commands in cli.py choose
 what to print."""
 
-import hashlib
-import json
 import statistics
 from typing import NamedTuple
 
-from .cost import Billing, billed_terms, cost, rate
+from .cost import Billing, billed_terms, cost, rate, terms
 from .decision import Decision
 from .evaluation import gate1
 from .schema import Config, Prediction, WorkloadProfile
@@ -81,9 +79,8 @@ BILLING = {
     "window+min": "the application's runtime (the interim default; set billing in tula.toml)",
 }
 VALIDATION = (
-    "\nvalidation check on the scored predictions with conditions held, trials and what-ifs pooled (cost = list "
-    "price x actual runtime, not billed cost; coverage of the stored upper value: a guarded runtime or an empirical "
-    "bound, neither a calibrated p95)"
+    "\nvalidation check on the scored trials with conditions held (cost = list price x actual runtime, not billed "
+    "cost; coverage of the guarded runtime, which is not a calibrated p95)"
 )
 HELD_OUT = (
     ", held out: each config's latest run, against a nominal p95 split-conformal bound fitted on the others (same "
@@ -138,54 +135,32 @@ def basis(billing: Billing, prices: dict) -> str:
 
 def score(r: Prediction, billing: Billing, prices: dict) -> str:
     """What was estimated, what was measured, and what that verifies."""
-    workers, t = r.config.workers, clock(r.p50_s)
+    workers, t = r.config.workers, clock(r.point_s)
     if r.status == "failed":
         return (
             f"failed {r.id}: the {workers}-worker trial is incomplete ({', '.join(r.changes)}): it counts as a failed "
             "trial, and a later retry doesn't erase it"
         )
+    predicted = f"{r.status} {r.id}: {workers} workers, predicted {t.bare(r.low_s)}–{t(r.high_s)}"
     if r.status != "scored":
-        return f"{r.status} {r.id}: {workers} workers, {_estimate(r, t)}{_guarded(r, t)}: {UNCHECKED[r.status]}"
+        return f"{predicted}, guarded {t(r.guarded_s)} against the SLA {t(r.sla_s)}: {UNCHECKED[r.status]}"
     held = "conditions held" if r.held else f"conditions changed: {', '.join(r.changes)}"
     return (
-        f"scored {r.id}: {workers} workers, {_estimate(r, t)}, actual {t(r.actual_s)} ({_where(r)}"
-        f"{r.actual_s / r.p50_s - 1:+.1%} against the point estimate)\n"
-        f"       {_sla_met(r, t)}{_saving(r, billing, prices)}{held}. One run is not a repeatable saving; the bill may "
-        "differ."
+        f"{predicted}, actual {t(r.actual_s)} ({_where(r)}, {r.actual_s / r.point_s - 1:+.1%} against the point "
+        f"estimate)\n       SLA {t(r.sla_s)} {'met' if r.met_sla else 'MISSED'} · {_saving(r, billing, prices)}{held}. "
+        "One run is not a repeatable saving; the bill may differ."
     )
 
 
-def _estimate(r: Prediction, t: Clock) -> str:
-    """A what-if that tula predict stored before what-ifs became read-only has a point and a bound, never a range."""
-    if r.kind == "predict":
-        return f"what-if point {t(r.p50_s)}, empirical upper {t(r.p95_s)}"
-    low, high = r.range_s
-    return f"predicted {t.bare(low)}–{t(high)}"
-
-
-def _guarded(r: Prediction, t: Clock) -> str:
-    if r.kind == "predict":
-        return ""
-    return f", guarded {t(r.p95_s)}" + (f" against the SLA {t(r.sla_s)}" if r.sla_s else "")
-
-
 def _where(r: Prediction) -> str:
-    if r.kind == "predict":
-        return ""
     if r.in_range:
-        return "inside the predicted range, "
-    return "above the range, " if r.actual_s > r.range_s[1] else "below the range, "
-
-
-def _sla_met(r: Prediction, t: Clock) -> str:
-    if r.sla_s is None:
-        return ""
-    return f"SLA {t(r.sla_s)} {'met' if r.actual_s <= r.sla_s else 'MISSED'} · "
+        return "inside the predicted range"
+    return "above the range" if r.actual_s > r.high_s else "below the range"
 
 
 def _saving(r: Prediction, billing: Billing, prices: dict) -> str:
     """The trial's cost, priced now, and compared with the baseline only on the basis and prices it was made on."""
-    spent, before = cost(r.config, r.actual_s, prices, billing), r.cost_current
+    spent, before = cost(r.config, r.actual_s, prices, billing), r.baseline_cost
     if spent is None:
         return ""
     if other := priced_otherwise(r, billing, prices):
@@ -193,8 +168,6 @@ def _saving(r: Prediction, billing: Billing, prices: dict) -> str:
             f"cost {money(spent)} on the {billing.basis} basis, not compared with before: the prediction was made on "
             f"{' and '.join(other)} · "
         )
-    if not before:
-        return ""
     if spent < before:
         saving = f"a verified saving of {money(before - spent)} ({1 - spent / before:.0%})"
     else:
@@ -205,23 +178,18 @@ def _saving(r: Prediction, billing: Billing, prices: dict) -> str:
     )
 
 
-def price_fingerprint(prices: dict) -> str:
-    """Fingerprint the actual values, not just the price file's source label."""
-    return hashlib.sha256(json.dumps(prices, sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest()
-
-
 def priced_otherwise(r: Prediction, billing: Billing, prices: dict) -> list[str]:
-    """The billing basis and price file a prediction was made on, where they differ from today's or weren't recorded:
-    its baseline cost can't be compared with a trial priced today."""
-    made_on, unrecorded = r.sources, object()
-    today = {  # term: (its value now, what to call one that differs)
-        "billing": (billing.basis, made_on.get("billing", "unrecorded billing")),
-        "prices": (prices["source"], made_on.get("prices", "unrecorded prices")),
-        "price_fingerprint": (price_fingerprint(prices), "different or unrecorded price values"),
-        "master": (billing.master, "different or unrecorded master type"),
-        "cluster_overhead_s": (billing.overhead_s, "different or unrecorded cluster overhead"),
+    """The terms a prediction was made on that differ from today's: its baseline cost can't be compared with a trial
+    priced today."""
+    today = terms(billing, prices)
+    words = {
+        "billing": r.terms.billing,
+        "prices": r.terms.prices,
+        "price_fingerprint": "different price values",
+        "master": "a different master type",
+        "cluster_overhead_s": "a different cluster overhead",
     }
-    return [name for term, (now, name) in today.items() if made_on.get(term, unrecorded) != now]
+    return [word for term, word in words.items() if getattr(r.terms, term) != getattr(today, term)]
 
 
 # ingest
@@ -452,13 +420,13 @@ def _saving_at_risk(v: View) -> str:
 
 def track_record(v: View, stored: list[Prediction]) -> str:
     """How many of the job's trials have been checked, and how the latest one went."""
-    job, done = v.p.job, [r for r in stored if r.checked]
+    job, done = v.p.job, [r for r in stored if r.checked_by]
     if not done:
         return f"verified  none yet: no trial of {job} has been scored, so every number above is measured or estimated"
     last, outcome = done[-1], "failed"
     if last.status == "scored":
         outcome = (
-            f"{v.t(last.actual_s)} against {v.t(last.p50_s)} estimated ({last.actual_s / last.p50_s - 1:+.1%}), "
+            f"{v.t(last.actual_s)} against {v.t(last.point_s)} estimated ({last.actual_s / last.point_s - 1:+.1%}), "
             f"conditions {'held' if last.held else 'changed'}"
         )
     failed = sum(r.status == "failed" for r in done)
@@ -564,32 +532,27 @@ def accuracy(job: str | None, stored: list[Prediction], billing: Billing, prices
         lines += ["  " + score(r, billing, prices).replace("\n", "\n  ") for r in stored if r.job == name]
     if stored:
         lines.append("")
-    # what-ifs that tula predict stored before 0.1 are listed only
-    trials = [r for r in stored if r.kind == "recommend"]
-    lines.append(_tally(job, trials, what_ifs=len(stored) - len(trials)))
-    if trials:
-        held = [r for r in trials if r.held]
+    lines.append(_tally(job, stored))
+    if stored:
+        held = [r for r in stored if r.held]
         lines += [
             f"  forecast accuracy   {_forecast(held)}",
             f"  guarded coverage    {_coverage(held)}",
-            f"  SLA compliance      {_compliance(trials)}",
+            f"  SLA compliance      {_compliance(stored)}",
             f"  realized saving     {_realized(held, billing, prices)}",
         ]
     return "\n".join(lines)
 
 
-def _tally(job: str | None, trials: list[Prediction], what_ifs: int) -> str:
-    listed = f"; {plural(what_ifs, 'what-if')} stored by tula predict before 0.1, listed and left out"
-    if trials:
-        scored, failed = (sum(r.status == status for r in trials) for status in ("scored", "failed"))
-        line = (
-            f"{plural(len(trials), 'trial prediction')} from tula recommend: {scored} scored, {failed} failed, "
-            f"{len(trials) - scored - failed} not yet checked"
-        )
-    else:
+def _tally(job: str | None, stored: list[Prediction]) -> str:
+    if not stored:
         of = f" of {job}" if job else ""
-        line = f"no trial predictions{of} yet: tula recommend stores one when it proposes a trial"
-    return line + (listed if what_ifs else "")
+        return f"no trial predictions{of} yet: tula recommend stores one when it proposes a trial"
+    scored, failed = (sum(r.status == status for r in stored) for status in ("scored", "failed"))
+    return (
+        f"{plural(len(stored), 'trial prediction')} from tula recommend: {scored} scored, {failed} failed, "
+        f"{len(stored) - scored - failed} not yet checked"
+    )
 
 
 def _forecast(held: list[Prediction]) -> str:
@@ -611,19 +574,17 @@ def _coverage(held: list[Prediction]) -> str:
     )
 
 
-def _compliance(trials: list[Prediction]) -> str:
-    done = [r for r in trials if r.checked and r.sla_s is not None]
-    if not done:
+def _compliance(stored: list[Prediction]) -> str:
+    scored, failed = ([r for r in stored if r.status == status] for status in ("scored", "failed"))
+    checked, met = len(scored) + len(failed), sum(r.met_sla for r in scored)
+    if not checked:
         return "none yet: no checked trial with an SLA"
-    failed = sum(r.status == "failed" for r in done)
-    met = sum(r.status == "scored" and r.actual_s <= r.sla_s for r in done)
-    return f"{met} of {len(done)} checked trials met their SLA; {len(done) - met - failed} late, {failed} failed"
+    return f"{met} of {checked} checked trials met their SLA; {len(scored) - met} late, {len(failed)} failed"
 
 
 def _realized(held: list[Prediction], billing: Billing, prices: dict) -> str:
-    comparable = [r for r in held if r.cost_current and not priced_otherwise(r, billing, prices)]
-    paid = [(r.cost_current, cost(r.config, r.actual_s, prices, billing)) for r in comparable]
-    paid = [(before, after) for before, after in paid if after is not None]
+    comparable = [r for r in held if not priced_otherwise(r, billing, prices)]
+    paid = [(r.baseline_cost, cost(r.config, r.actual_s, prices, billing)) for r in comparable]
     line = f"{NOT_YET}, on the prices and basis it was predicted on"
     if paid:
         saved, spent_before = sum(before - after for before, after in paid), sum(before for before, _ in paid)
@@ -633,7 +594,7 @@ def _realized(held: list[Prediction], billing: Billing, prices: dict) -> str:
             "bill"
         )
     if len(held) > len(paid):
-        line += f"; {len(held) - len(paid)} not compared: predicted on other or unrecorded prices or billing"
+        line += f"; {len(held) - len(paid)} not compared: predicted on other prices or billing"
     return line
 
 
@@ -641,11 +602,11 @@ def _realized(held: list[Prediction], billing: Billing, prices: dict) -> str:
 
 
 def validation(stored: list[Prediction], runs: list[WorkloadProfile]) -> str:
-    """The validation check on the scored predictions with conditions held; nothing when there are none."""
+    """The validation check on the scored trials with conditions held; nothing when there are none."""
     classes = {p.job: p.shape()["class"] for p in runs}
     checks = {}  # class: (errors, whether each run stayed within its bound)
     for r in stored:
-        if r.actual_s and not r.changes:
+        if r.held:
             errors, covered = checks.setdefault(classes[r.job], ([], []))
             errors.append(r.error)
             covered.append(r.covered)
