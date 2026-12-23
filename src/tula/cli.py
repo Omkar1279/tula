@@ -1,6 +1,6 @@
 """The command line. Every command loads a Session, decides or measures, shows a report and records at most one thing:
-ingest stores runs, recommend stores the trial prediction, and accuracy and predict (deprecated) store nothing. The
-calculations live in runtime, cost, decision and evaluation, and the wording in report."""
+ingest stores runs, recommend stores the trial prediction, and accuracy stores nothing. The calculations live in
+runtime, cost, decision and evaluation, and the wording in report."""
 
 import re
 import sqlite3
@@ -19,7 +19,6 @@ from .evaluation import backtest, held_out
 from .report import ERRORS
 from .runtime import MIN_COMPLETENESS, basis
 from .schema import Config, Job, Settings, WorkloadProfile, data
-from .stage import estimate, move
 
 app = typer.Typer(
     add_completion=False,
@@ -97,7 +96,6 @@ Research = Annotated[
         "checked predictions.",
     ),
 ]
-PartitionMb = Annotated[int | None, typer.Option(help="Input split and AQE target size.")]
 Version = Annotated[bool, typer.Option("--version", is_eager=True, help="Show the installed Tula version.")]
 TULA_TOML = Path("tula.toml")
 
@@ -285,7 +283,6 @@ def _decide(
         sla,
         s.prices,
         s.constants,
-        store.residuals(s.history, p.job),
         s.instances,
         quota,
         s.billing,
@@ -349,51 +346,3 @@ def _research(s: Session, job: str | None, stored: list) -> str:
     if not job:  # the held-out check pools every job of a class
         parts.append(report.held_out(held_out(runs, s.constants, s.instances, machines)))
     return "\n".join(part for part in parts if part)
-
-
-# predict
-
-
-@app.command(hidden=True, deprecated=True)
-def predict(
-    job: str,
-    workers: int | None = None,
-    machine: str | None = None,
-    db: Db = None,
-    config: ConfigFile = TULA_TOML,
-    partition_mb: PartitionMb = None,
-):
-    """Deprecated: use tula recommend JOB --dry-run. A what-if, never stored, so it can't supersede or take the score
-    of a trial prediction. With only the worker count changed, its numbers are decide()'s, the ones tula recommend
-    prints; a machine-type or partition what-if uses the stage estimator, experimental and outside the supported
-    worker-count trial."""
-    s = _load(config, db)
-    runs, _ = _runs(s, job)
-    if not runs:
-        fail(ERRORS["no complete run"].format(job=job, hint=report.HINTS["no complete run"]))
-    now, size = runs[0].config, partition_mb << 20 if partition_mb else None
-    new = replace(
-        move(now, machine or now.instance_type, s.prices["machines"]),
-        workers=workers or now.workers,
-        input_split_bytes=size or now.input_split_bytes,
-        shuffle_partition_bytes=size or now.shuffle_partition_bytes,
-    )
-    typer.echo(report.current_config(runs, s.constants, s.billing, s.prices))
-    only_workers = replace(new, workers=now.workers) == now
-    typer.echo(_worker_what_if(s, runs, new) if only_workers else _stage_what_if(s, runs, new))
-    typer.echo(report.WHAT_IF_NOT_STORED)
-
-
-def _worker_what_if(s: Session, runs: list[WorkloadProfile], new: Config) -> str:
-    """The worker-count estimate, as recommend's row."""
-    d = decide(runs, [new.workers], None, s.prices, s.constants, billing=s.billing)
-    unlisted = {"workers": new.workers, "point": None, "reason": d.why}
-    row = next((r for r in d.rows if r["workers"] == new.workers), unlisted)
-    return report.worker_what_if(row, runs[0].config.workers, report.clock(runs[-1].runtime_s))
-
-
-def _stage_what_if(s: Session, runs: list[WorkloadProfile], new: Config) -> str:
-    own = store.residuals(s.history, runs[0].job)
-    p50, p95 = estimate(runs, new, s.constants, own, s.instances, s.prices["machines"])
-    spent = cost(new, p50, s.prices, s.billing)
-    return report.stage_what_if(new, p50, p95, spent, report.clock(runs[-1].runtime_s))

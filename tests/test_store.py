@@ -1,7 +1,7 @@
 """The history: which run checks which prediction, whatever the order the logs arrive in, and an unsupported file is
 refused unchanged."""
 
-import hashlib, json, math, random, re, sqlite3
+import hashlib, json, random, re, sqlite3
 
 import pytest
 from msgspec.structs import replace
@@ -9,8 +9,6 @@ from typer.testing import CliRunner
 
 from tula import store
 from tula.cli import app
-from tula.schema import data
-from tula.stage import estimate
 
 from samples import p, four, two
 
@@ -28,34 +26,13 @@ def test_a_prediction_is_scored_once_by_the_next_matching_run(tmp_path):
     assert not store.add_run(db, run)  # ingesting the same run again changes nothing
 
 
-def test_a_job_needs_19_held_scores_for_its_own_bound(tmp_path):
-    db = store.connect(tmp_path / "tula.db")
-    store.add_run(db, replace(p, config=two, app_id="basis"))
-    for i in range(19):
-        store.add_prediction(db, p.job, "predict", two, ["basis"], p.input_bytes, 1.0, 1.2, None, None, {})
-        store.add_run(
-            db,
-            replace(
-                p, config=two, app_id=f"run{i}", runtime_s=1.0 + i / 100, started_at=f"2999-01-01T00:00:{i:02}+00:00"
-            ),
-        )
-        own = store.residuals(db, p.job)
-        p50, p95 = estimate([p], p.config, data("constants"), own)
-        expected = (
-            math.exp(max(own))
-            if len(own) >= 19
-            else math.exp(data("constants")["p95_log_residual"][p.shape()["class"]])
-        )
-        assert abs(p95 / p50 - expected) < 1e-9
-
-
 def test_duplicate_runs_are_one_observation(tmp_path):
     db = store.connect(tmp_path / "tula.db")
     store.add_run(db, replace(p, app_id="basis", config=four, started_at="2000-01-01T00:00:00+00:00"))
     store.add_prediction(db, p.job, "predict", two, ["basis"], p.input_bytes, 60.0, 80.0, 0.02, 0.03, {})
     run = replace(p, config=two, started_at="2999-01-01T00:00:00+00:00")
     assert store.add_run(db, run) and not store.add_run(db, run)
-    assert len(store.runs(db)) == 2 and len(store.residuals(db, p.job)) == 1
+    assert len(store.runs(db)) == 2
 
 
 def test_a_run_that_started_before_the_prediction_never_scores_it(tmp_path):
@@ -93,7 +70,7 @@ def test_a_failed_trial_holds_when_its_retry_is_ingested_first(tmp_path):
     store.add_run(db, replace(p, app_id="basis", config=four, started_at="2000-01-01T00:00:00+00:00"))
     pid = store.add_prediction(db, p.job, "recommend", two, ["basis"], 1e9, 60.0, 80.0, 0.02, 0.03, {})
     store.add_run(db, replace(p, app_id="retry", config=two, started_at="2999-01-02T00:00:00+00:00"))
-    assert [r[3] for r in store.predictions(db)] == ["scored"] and len(store.residuals(db, p.job)) == 1
+    assert [r[3] for r in store.predictions(db)] == ["scored"]
     store.add_run(
         db,
         replace(
@@ -106,7 +83,7 @@ def test_a_failed_trial_holds_when_its_retry_is_ingested_first(tmp_path):
         ),
     )
     (row,) = store.predictions(db)
-    assert row[3] == "failed" and row[8] is None and row[9] is None and store.residuals(db, p.job) == []
+    assert row[3] == "failed" and row[8] is None and row[9] is None
     assert db.execute("SELECT scored_app_id FROM predictions WHERE id = ?", (pid,)).fetchone()[0] == "crashed"
 
 

@@ -56,7 +56,7 @@ Each module's tests are in the file named after it, and the data they share is i
 
 ## Rules that must hold
 
-- **One decision path.** `decision.decide` serves `tula recommend` and `evaluation.evaluate`, the benchmark decision check. Defaults differ: `decide` uses the `two-number` estimator; `evaluate` keeps the `stage` estimator for that benchmark comparison. The golden reports check that `recommend` prints nothing `decide()` didn't compute. `tula predict` is hidden and deprecated; `recommend --dry-run` replaces it.
+- **One decision path.** `decision.decide` serves `tula recommend` and `evaluation.evaluate`, the benchmark decision check. Defaults differ: `decide` uses the `two-number` estimator; `evaluate` keeps the `stage` estimator for that benchmark comparison. The golden reports check that `recommend` prints nothing `decide()` didn't compute.
 - **Trial matching.** A run is the trial of the latest prediction made before it started with the same job and `Config.hash()`. Only one prediction per (job, config hash) is open at a time. A run under `MIN_COMPLETENESS` (0.99) marks its trial failed. Adding or changing a `Config` field changes every hash.
 - **Ingesting twice changes nothing.** `store.add_run` inserts or ignores by application id.
 - **Read-only exploring.** Only `ingest`, and `recommend` without `--dry-run`, open the history for writing. Every other command opens SQLite with `?mode=ro`, and a read-only open never creates a file.

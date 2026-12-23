@@ -17,7 +17,6 @@ import numpy as np
 import zstandard
 
 from .schema import DEFAULTS, MIN_OVERHEAD, SKEW_FACTOR, Config, Stage, WorkloadProfile
-from .stage import runtime
 
 
 class _S(msgspec.Struct, rename=lambda name: name.replace("_", " ")):
@@ -497,9 +496,6 @@ class SparkCollector:
 
 
 class SparkAdapter:
-    """First-party engine adapter: Spark's settings, and the runtime model with Spark's task-count rules."""
+    """First-party engine adapter: a Config as Spark settings."""
 
-    engine = "spark"
     settings = staticmethod(settings)
-
-    runtime = staticmethod(runtime)

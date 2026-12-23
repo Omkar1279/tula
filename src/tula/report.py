@@ -7,7 +7,7 @@ import json
 import statistics
 from typing import NamedTuple
 
-from .cost import Billing, billed_terms, cost, current_cost, rate
+from .cost import Billing, billed_terms, cost, rate
 from .decision import Decision
 from .evaluation import gate1
 from .schema import Config, Prediction, WorkloadProfile
@@ -22,7 +22,6 @@ ERRORS = {
     "no history": "no history at {db}: ingest event logs first: tula ingest <folder>",
     "empty history": "no runs of {job!r} in this history; ingest its event logs first: tula ingest <folder>",
     "unknown job": "no runs of {job!r} in this history; its jobs: {jobs}",
-    "no complete run": "no complete run of {job!r}: {hint}",
     "unknown machine": (
         "{job}'s machine type is unknown, since event logs don't record it: pass --instance-type, or set "
         "instance_type under [jobs.{job}] in {config}"
@@ -81,10 +80,6 @@ BILLING = {
     "lifecycle": "a cluster per run: the application's runtime + {overhead:.0f} s of cluster overhead per node",
     "window+min": "the application's runtime (the interim default; set billing in tula.toml)",
 }
-WHAT_IF_NOT_STORED = (
-    "not stored: a what-if is never a trial prediction. tula recommend JOB --dry-run shows every count; tula recommend "
-    "records the trial"
-)
 VALIDATION = (
     "\nvalidation check on the scored predictions with conditions held, trials and what-ifs pooled (cost = list "
     "price x actual runtime, not billed cost; coverage of the stored upper value: a guarded runtime or an empirical "
@@ -555,46 +550,6 @@ def trial_steps(v: View, settings: str, pid: str, machine_known: bool) -> str:
         "already running keeps it.\n"
         f"stored as prediction {pid}: the next run with this config is scored against it"
     )
-
-
-# predict
-
-
-def current_config(runs: list[WorkloadProfile], constants: dict, billing: Billing, prices: dict) -> str:
-    p, c, t = runs[-1], runs[0].config, clock(runs[-1].runtime_s)
-    return (
-        f"{p.job}: {p.shape()['class']}, {len(runs)} run(s) at the current config, Spark {p.engine_version}, "
-        f"{c.workers} x {c.instance_type}\n"
-        f"model constants: {constants['source']}; prices: {prices['source']}; billing: {basis(billing, prices)}\n"
-        f"  current:   {c.workers} workers, {_partitions(c)}  {t(statistics.median(p.runtime_s for p in runs))} "
-        f"measured  {money(current_cost(runs, prices, billing))} per run"
-    )
-
-
-def worker_what_if(r: dict, now: int, t: Clock) -> str:
-    """A what-if on the worker count alone, from decide()'s row for that count."""
-    head = f"  what-if:   {plural(r['workers'], 'worker')}  "
-    if r["point"] is None:
-        return f"{head}not estimated: {r['reason']}"
-    break_even = "" if r["break_even"] is None else f", break-even {t(r['break_even'])}"
-    larger = ", more workers than now: an extrapolation, never a trial" if r["workers"] > now else ""
-    return (
-        f"{head}{span(r['low'], r['high'], t, ' to ')}, point {t(r['point'])} (two-number estimate, the same as "
-        f"tula recommend's row)  {span(r['cost_point'], r['cost'], money, ' to ')} per run{break_even}{larger}"
-    )
-
-
-def stage_what_if(c: Config, p50: float, p95: float, spent: float | None, t: Clock) -> str:
-    """A what-if on the machine type or the partition size, from the stage estimator."""
-    return (
-        f"  what-if:   {c.workers} x {c.instance_type}, {_partitions(c)}  point {t(p50)}, upper {t(p95)} (stage "
-        "estimator, experimental: machine type and partition size are outside the supported worker-count trial; "
-        f"empirical bound, p95 coverage unvalidated)  {money(spent)} per run"
-    )
-
-
-def _partitions(c: Config) -> str:
-    return f"{c.input_split_bytes >> 20}/{c.shuffle_partition_bytes >> 20} MB"
 
 
 # accuracy

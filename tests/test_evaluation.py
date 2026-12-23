@@ -107,7 +107,7 @@ def test_the_published_replay_evaluate_and_decide_agree_on_every_grid_decision()
             and r.completeness >= MIN_COMPLETENESS
         ]
         allowed = sorted({r.config.workers for r in runs if r.job == job and r.config.input_split_bytes == mb})
-        d = decide(src, allowed, case["sla_s"], prices, constants, (), instances, estimator="stage")
+        d = decide(src, allowed, case["sla_s"], prices, constants, instances, estimator="stage")
         assert d.workers == case["outcome"]["original"]["workers"]
         assert (
             evaluate(runs, job, src[0].config, case["sla_s"], constants, prices, instances, estimator="stage")[
@@ -131,7 +131,7 @@ def test_evaluate_passes_every_policy_to_decide_and_reads_target_runs_only_to_ju
             {"estimator": "two-number", "margin": 0.1},
             {"estimator": "two-number", "guard_cost": True},
         ):
-            d = decide(src, [2, 4, 6], 100.0, prices, constants, (), instances, billing=billing, **policy)
+            d = decide(src, [2, 4, 6], 100.0, prices, constants, instances, billing=billing, **policy)
             ev, other = (
                 evaluate(
                     r,

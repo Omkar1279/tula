@@ -12,15 +12,13 @@ import math
 from typing import NamedTuple
 
 import numpy as np
-from msgspec.structs import replace
 
-from .schema import DEFAULTS, MIN_OVERHEAD, RESERVED_MEMORY, Config, Stage, WorkloadProfile
+from .schema import DEFAULTS, RESERVED_MEMORY, Config, Stage, WorkloadProfile
 
 MB = 2**20
 MEMORY_HEADROOM = 0.8  # share of a task's execution memory a grown task may use
 # A hot partition's lone task: compare machine types at half load, one task per physical core (the calibration data).
 LONE_LOAD = 0.5
-SEARCH_GROWTH = 4  # with no vCPU quota set, search up to 4x the current cluster
 GAMMA_GRID = np.arange(0, 1.01, 0.05)  # fit resolution
 
 
@@ -130,21 +128,17 @@ def conformal(residuals: list[float], q: float = 0.95) -> float | None:
     return r[k - 1] if k <= len(r) else None
 
 
-def factors(instances: dict | None, machine: str, constants: dict) -> tuple[float, float, bool]:
-    """Per-core speed and gamma for a machine type, and whether they were measured; unmeasured types are assumed
-    equal per core and get gamma from the constants."""
-    instances = instances or {"machines": {}, "reference": ""}
-    m = instances["machines"].get(machine)
-    if m:
-        return m["speed"], m.get("gamma", constants["gamma"]), True
-    return 1.0, constants["gamma"], machine == instances["reference"]
+def factors(instances: dict | None, machine: str, gamma: float) -> tuple[float, float]:
+    """Per-core speed and gamma for a machine type. An unmeasured type is assumed equal per core, at `gamma`."""
+    m = (instances or {"machines": {}})["machines"].get(machine, {})
+    return m.get("speed", 1.0), m.get("gamma", gamma)
 
 
 def transfer(old: str, new: str, gamma: float, instances: dict | None, machines: dict | None) -> Move:
     """How work moves from the old machine type to the new: measured speed and gamma for each (else equal speed and
     the given gamma), and vCPUs, since tasks slow down with the share of a node that is busy. A full 8-vCPU node is
     then no slower per task than a full 4-vCPU one (machine-type calibration)."""
-    (so, go, _), (sn, gn, _) = (factors(instances, t, {"gamma": gamma}) for t in (old, new))
+    (so, go), (sn, gn) = (factors(instances, t, gamma) for t in (old, new))
     return same(gn) if old == new else Move(go, gn, so / sn, machines[old]["vcpu"], machines[new]["vcpu"])
 
 
@@ -152,57 +146,12 @@ def estimate(
     runs: list[WorkloadProfile],
     new: Config,
     constants: dict,
-    own: list[float] = (),
     instances: dict | None = None,
     machines: dict | None = None,
-) -> tuple[float, float]:
-    """Point runtime (median over basis runs) and an empirical upper bound. Own residuals give a nominal
-    conformal bound at 19 scores; otherwise use the in-sample class preset. Neither establishes p95 coverage
-    on new workloads/clusters; calibration requires comparable, exchangeable scores and separate validation."""
+) -> float:
+    """Point runtime under `new`: the median over the basis runs."""
     moved = lambda p: transfer(p.config.instance_type, new.instance_type, constants["gamma"], instances, machines)
-    p50 = float(np.median([predict(p, new, constants["delta_wave_s"], moved(p)) for p in runs]))
-    q = conformal(own)
-    return p50, p50 * math.exp(constants["p95_log_residual"][runs[0].shape()["class"]] if q is None else q)
-
-
-def move(c: Config, machine: str, machines: dict) -> Config:
-    """c's executor layout on another machine type: the same cores per executor, as many executors as the vCPUs
-    hold, and the same share of node memory for executors. Overhead keeps the run's ratio to the heap, which is what
-    Spark will apply, unless the run had Spark's minimum overhead; then the default factor."""
-    if machine == c.instance_type:
-        return c
-    m = machines[machine]
-    share = c.executors_per_node * (c.executor_memory_gib + c.overhead_gib) / machines[c.instance_type]["memory_gib"]
-    if c.overhead_gib * 2**30 > MIN_OVERHEAD:
-        factor = c.overhead_gib / c.executor_memory_gib
-    else:
-        factor = DEFAULTS["overhead_factor"]
-    cores = min(c.cores_per_executor, m["vcpu"])
-    executors = m["vcpu"] // cores
-    heap = round(share * m["memory_gib"] * 1024 / executors / (1 + factor))  # MiB; round, so float error loses none
-    return replace(
-        c,
-        instance_type=machine,
-        executors_per_node=executors,
-        cores_per_executor=cores,
-        executor_memory_gib=heap / 1024,
-        overhead_gib=max(MIN_OVERHEAD / MB, heap * factor) / 1024,
-    )
-
-
-def search_space(c: Config, prices: dict, types: list[str], max_vcpus: int | None, sizes_mb: list[int]) -> list[Config]:
-    """Machine types, worker counts and partition sizes: an experimental multi-configuration search used by no
-    public command. Workers start
-    at the platform's minimum, and the master nodes count against the vCPU quota; with no quota, the search goes up to
-    SEARCH_GROWTH times the current cluster."""
-    machines, floor, masters = prices["machines"], prices["min_workers"], prices["master_nodes"]
-    quota = max_vcpus or SEARCH_GROWTH * (c.workers + masters) * machines[c.instance_type]["vcpu"]
-    return [
-        replace(n, workers=w, input_split_bytes=mb * MB, shuffle_partition_bytes=mb * MB)
-        for n in (move(c, t, machines) for t in types)
-        for w in range(floor, quota // machines[n.instance_type]["vcpu"] - masters + 1)
-        for mb in sizes_mb
-    ]
+    return float(np.median([predict(p, new, constants["delta_wave_s"], moved(p)) for p in runs]))
 
 
 def fits_memory(p: WorkloadProfile, new: Config, headroom: float = MEMORY_HEADROOM) -> bool:

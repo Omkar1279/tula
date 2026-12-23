@@ -17,10 +17,8 @@ from tula.stage import (
     factors as machine_factors,
     fit_instances,
     fits_memory,
-    move,
     predict,
     same,
-    search_space,
     stage_time,
     tasks,
 )
@@ -155,15 +153,6 @@ def test_warm_up_is_counted_once():
     assert abs(stage_time(stage, two, six, 0, same(0.77)) - (240 - 40 + 5 * 24) / 24) < 1e-9
 
 
-def test_search_space_stays_within_the_quota():
-    space = search_space(c, prices, [c.instance_type], 32, [32, 64, 128, 256])
-    # Dataproc needs 2+; 7 + a master = 32 vCPUs
-    assert {n.workers for n in space} == set(range(2, 8)) and len(space) == 6 * 4
-    unbounded = search_space(c, prices, [c.instance_type], None, [64])  # no quota: up to 4x the 3-node cluster
-    assert max(n.workers for n in unbounded) == 4 * 3 - 1
-    assert all(n.instance_type == c.instance_type and n.cores_per_executor == c.cores_per_executor for n in space)
-
-
 def test_memory_check_rejects_tasks_that_outgrow_executor_memory():
     join = next(s for s in p.stages if s.shuffle_read_bytes)
     small = replace(c, executor_memory_gib=1.0)  # 1 GiB executor, 4 cores: about 110 MB of execution memory per task
@@ -181,26 +170,15 @@ def test_memory_check_rejects_tasks_that_outgrow_executor_memory():
     assert not fits_memory(spilled, replace(small, shuffle_partition_bytes=heavy.stages[0].shuffle_read_bytes))
 
 
-def test_a_config_moves_to_another_machine_type():
-    n2 = replace(
-        c, executors_per_node=2, cores_per_executor=2, executor_memory_gib=5959 / 1024, overhead_gib=595.9 / 1024
-    )
-    big = move(n2, "n2-standard-8", prices["machines"])
-    assert (big.executors_per_node, big.cores_per_executor) == (4, 2)  # twice the vCPUs, same cores per executor
-    assert abs(big.executor_memory_gib - n2.executor_memory_gib) < 0.01  # twice the memory for twice the executors
-    assert move(n2, n2.instance_type, prices["machines"]) is n2
-
-
-def test_speed_factors_scale_predictions_and_unmeasured_types_are_labelled():
+def test_speed_factors_scale_predictions_and_unmeasured_types_are_equal_per_core():
     constants, n2 = data("constants"), replace(p, config=c)
     fast = {"reference": "n2-standard-4", "machines": {"c3-standard-4": {"speed": 2.0, "gamma": constants["gamma"]}}}
     slow, quick = (
-        estimate([n2], replace(c, instance_type=t), constants, (), fast, prices["machines"])[0]
+        estimate([n2], replace(c, instance_type=t), constants, fast, prices["machines"])
         for t in ("n2-standard-4", "c3-standard-4")
     )
     assert quick < slow  # twice the per-core speed: every task's work halves; driver time doesn't
-    assert machine_factors(fast, "t2d-standard-4", constants) == (1.0, constants["gamma"], False)
-    assert machine_factors(fast, "n2-standard-4", constants)[2]  # the reference counts as measured
+    assert machine_factors(fast, "t2d-standard-4", 0.4) == (1.0, 0.4)
 
 
 def test_a_full_bigger_node_is_no_slower_per_task():
@@ -208,8 +186,8 @@ def test_a_full_bigger_node_is_no_slower_per_task():
     eight-vCPU nodes predict the same runtime, though each eight-vCPU node runs twice the tasks at once."""
     constants, m = data("constants"), prices["machines"]
     four = replace(p, config=replace(c, workers=6, executors_per_node=2, cores_per_executor=2))
-    eight = replace(move(four.config, "n2-standard-8", m), workers=3)
-    p50 = lambda n: estimate([four], n, constants, (), None, m)[0]
+    eight = replace(four.config, instance_type="n2-standard-8", workers=3, executors_per_node=4)
+    p50 = lambda n: estimate([four], n, constants, None, m)
     assert eight.executors_per_node * eight.cores_per_executor == 8
     assert abs(p50(eight) / p50(four.config) - 1) < 1e-9
 
@@ -298,5 +276,5 @@ def test_n2_grid_forecast_from_six_workers_to_two_is_within_25_percent():
         for r in runs
         if r.job == "grid_shuffle" and r.config.workers == 2 and r.config.input_split_bytes == 64 * MB
     ]
-    p50 = estimate(six, replace(six[0].config, workers=2), data("constants"), (), None, prices["machines"])[0]
+    p50 = estimate(six, replace(six[0].config, workers=2), data("constants"), None, prices["machines"])
     assert abs(p50 / sorted(measured)[1] - 1) <= 0.25

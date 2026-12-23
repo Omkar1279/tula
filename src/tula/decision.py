@@ -10,7 +10,7 @@ from msgspec.structs import replace
 from .cost import Billing, billed_terms, break_even, cost, current_cost, economic_optimum, rate
 from .runtime import Range, floor, median_range, task_seconds
 from .schema import Config, WorkloadProfile
-from .stage import conformal, estimate, fits_memory
+from .stage import estimate, fits_memory
 
 RESOURCE = ("platform minimum", "task memory", "vCPU quota")  # checks a count fails whatever its runtime
 # The numbers in each count's row of a Decision, between its "workers" and its "reason".
@@ -66,7 +66,6 @@ def decide(
     sla: float | None,
     prices: dict,
     constants: dict,
-    own: list[float] = (),
     instances: dict | None = None,
     max_vcpus: int | None = None,
     billing: Billing = Billing(),
@@ -86,8 +85,7 @@ def decide(
     "guarded" runtime. With no margin given it is the grid preset, e^q − 1 for the job's class from `constants`:
     empirical, fitted in-sample on one Dataproc grid. A count is rejected for the first of: the platform minimum, task
     memory, the vCPU quota (master included), a guarded runtime over the SLA (equal passes), a cost no lower than C₀, or
-    more workers than now, which is outside the trial scope. The job's own scores (`own`) are reported, not used: they
-    aren't yet filtered by model version.
+    more workers than now, which is outside the trial scope.
 
     Verdicts: 'inspect only' for a run the estimate can't use or an unpriced machine; 'estimate only' without an SLA;
     'no supported downsizing decision' when the current count's median runtime misses the SLA; else 'test' with the
@@ -124,7 +122,7 @@ def decide(
     if analytic:
         analysis.update(_economics(runs, case.now, prices, billing, rows))
     verdict, workers, why = _verdict(case, rows, eligible, analysis)
-    return Decision(verdict, workers, why, "; ".join(_evidence(case, margin, method, own)), rows, analysis)
+    return Decision(verdict, workers, why, "; ".join(_evidence(case, margin, method)), rows, analysis)
 
 
 def _unusable(runs: list[WorkloadProfile], prices: dict, billing: Billing) -> str | None:
@@ -146,7 +144,7 @@ def _forecaster(
     if estimator == "two-number":
         return lambda c: median_range(runs, c.workers), "two-number estimate"
     if estimator == "stage":
-        point = lambda c: estimate(runs, c, constants, (), instances, prices["machines"])[0]
+        point = lambda c: estimate(runs, c, constants, instances, prices["machines"])
         return lambda c: Range(*[point(c)] * 3), "stage forecast"
     raise ValueError(f"unknown estimator {estimator!r}: two-number or stage")
 
@@ -255,7 +253,7 @@ def _verdict(case: _Case, rows: list[dict], eligible: list[dict], analysis: dict
     return "keep", now, "no allowed count is below the current one"
 
 
-def _evidence(case: _Case, margin: float | None, method: str, own: list[float]) -> list[str]:
+def _evidence(case: _Case, margin: float | None, method: str) -> list[str]:
     """What the decision rests on: the trial policy, the estimate and the billing basis."""
     if margin is None:
         policy = (
@@ -264,20 +262,13 @@ def _evidence(case: _Case, margin: float | None, method: str, own: list[float]) 
         )
     else:
         policy = f"a stated margin +{margin:.1%} on the SLA check"
-    evidence = [
+    return [
         f"level B: the range end, with {policy}",
         f"cost at the {'guarded runtime' if case.guard_cost else 'range end'}",
         "guarded runtime is not a calibrated p95",
         method,
         f"billing {case.billing.basis}",
     ]
-    q = conformal(own)
-    if q is not None:
-        evidence.append(
-            f"the job's own {len(own)} scores would give level C at +{math.exp(q) - 1:.1%}, unused until "
-            "they are filtered by model version"
-        )
-    return evidence
 
 
 def _economics(runs: list[WorkloadProfile], c: Config, prices: dict, billing: Billing, rows: list[dict]) -> dict:

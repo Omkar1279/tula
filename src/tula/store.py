@@ -1,7 +1,6 @@
 """The history: one SQLite file. A run is stored once and never changed; a prediction is checked once, by the first
 run with its job and config to start after it and before a newer prediction for them was made."""
 
-import math
 import sqlite3
 import uuid
 from datetime import UTC, datetime
@@ -274,15 +273,3 @@ def runs(db: sqlite3.Connection, ids: list[str] | None = None) -> list[WorkloadP
         msgspec.json.decode(r, type=WorkloadProfile)
         for (r,) in db.execute(f"SELECT profile FROM runs{where} ORDER BY started_at", ids or ())
     ]
-
-
-def residuals(db: sqlite3.Connection, job: str) -> list[float]:
-    """log(actual / predicted p50) of the job's scores where conditions held, one per scoring run: the stage
-    estimator's only, which every prediction stored without an estimator's name came from."""
-    rows = db.execute(
-        "SELECT scored_app_id, runtime_p50_s, actual_runtime_s FROM predictions WHERE job = ? AND "
-        "status = 'scored' AND conditions = '[]' AND "
-        "coalesce(json_extract(input_files, '$.estimate'), 'stage') = 'stage' ORDER BY created_at",
-        (job,),
-    ).fetchall()
-    return [math.log(actual / p50) for _, p50, actual in {r[0]: r for r in rows}.values()]

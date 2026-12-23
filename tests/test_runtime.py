@@ -191,7 +191,7 @@ def test_grid_errors_against_the_existing_estimator_and_inverse_scaling():
     forecast = {
         "inverse": lambda p, n: p.runtime_s * p.config.workers / n.workers,
         "point": lambda p, n: two_number(p, n.workers).point,
-        "existing": lambda p, n: estimate([p], n, constants, (), instances, machines)[0],
+        "existing": lambda p, n: estimate([p], n, constants, instances, machines),
     }
     err = {(name, g): [] for name in forecast for g in ("down", "up")}
     for a in runs:

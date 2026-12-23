@@ -8,7 +8,7 @@ Before touching any line inside a function, check that every module, abstraction
 2. **Check the dependency direction.**
    - `schema` imports nothing from Tula; `runtime`, `stage` and `cost` import only `schema`.
    - `decision` imports those four, and `evaluation` imports them and `decision`.
-   - `spark` imports `schema` and `stage`; `store` imports `schema` and `runtime`.
+   - `spark` imports only `schema`; `store` imports `schema` and `runtime`.
    - `report` imports the calculation modules and `schema`, never `store`.
    - `cli` may import everything, and nothing imports `cli`.
 3. **Look for the same logic in two places.** Search for it across `src/`, `tests/` and `benchmarks/`.

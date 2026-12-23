@@ -117,7 +117,6 @@ def evaluate(
         sla,
         prices,
         constants,
-        (),
         instances,
         estimator=estimator,
         billing=billing,

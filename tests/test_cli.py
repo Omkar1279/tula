@@ -407,9 +407,7 @@ def test_explain_adds_the_mathematics_and_every_column(tmp_path):
     )
 
 
-WHAT_IFS = [["predict", "grid_shuffle", "--workers", n] for n in ("4", "2", "12", "1")] + [
-    ["predict", "grid_shuffle", "--machine", "n2-standard-8", "--workers", "3"],
-    ["predict", "grid_shuffle", "--partition-mb", "32"],
+EXPLORING = [
     ["recommend", "grid_shuffle", "--dry-run"],
     ["recommend", "grid_shuffle", "--dry-run", "--sla", "120"],
     ["recommend", "grid_shuffle", "--dry-run", "--margin", "10%", "--explain"],
@@ -419,16 +417,15 @@ WHAT_IFS = [["predict", "grid_shuffle", "--workers", n] for n in ("4", "2", "12"
 ]
 
 
-def test_what_ifs_leave_the_history_unchanged_and_the_pending_trial_is_scored(tmp_path, ingest):
-    """Exploration is read-only (step 6B). recommend records the 4-worker trial; then predict at the trial's count and
-    others, on another machine type and partition size, recommend --dry-run at other limits and margins, and accuracy
-    leave the history byte-identical, so they can neither replace, supersede nor take the score of the pending trial:
+def test_exploring_leaves_the_history_unchanged_and_the_pending_trial_is_scored(tmp_path, ingest):
+    """Exploration is read-only. recommend records the 4-worker trial; then recommend --dry-run at other limits and
+    margins, and accuracy, leave the history byte-identical, so they can neither replace, supersede nor take the score of the pending trial:
     the next 4-worker run scores the prediction recommend made. The read-only connection refuses any write."""
     db, config = history(tmp_path, extra="\n[jobs.grid_shuffle]\nsla_s = 85\n")
     assert "stored as prediction" in run(app, ["recommend", "grid_shuffle", "--config", str(config)]).output
     (pending,), digest = store.predictions(db), lambda: hashlib.sha256((tmp_path / "t.db").read_bytes()).hexdigest()
     before = digest()
-    for args in WHAT_IFS:
+    for args in EXPLORING:
         result = run(app, [*args, "--config", str(config)])
         assert result.exit_code == 0 and "stored as prediction" not in result.output, (args, result.output)
         assert digest() == before, args
@@ -441,10 +438,9 @@ def test_what_ifs_leave_the_history_unchanged_and_the_pending_trial_is_scored(tm
 
 
 @pytest.mark.parametrize("basis", BASES)
-def test_every_command_gives_a_worker_count_the_same_forecast(tmp_path, basis):
-    """Requirement 1 of step 6B: for each allowed count, predict --workers, recommend and recommend --dry-run print the
-    numbers of decide()'s row, the two-number estimate; recommend --dry-run prints recommend's report up to what it
-    records. Only a change of machine type or partition size reaches the stage estimator, labelled experimental."""
+def test_a_dry_run_prints_the_same_decision_as_recommend(tmp_path, basis):
+    """For each allowed count both print decide()'s row, the two-number estimate, and the dry run prints recommend's
+    report up to what recommend records."""
     _, config = history(tmp_path, basis)
     d = decide([SOURCE], ALLOWED, 85.0, prices, constants, billing=BASES[basis])
     real, dry = (
@@ -453,15 +449,8 @@ def test_every_command_gives_a_worker_count_the_same_forecast(tmp_path, basis):
     )
     agrees(real, d), agrees(dry, d)
     assert dry.split("\ndry run   nothing stored.")[0] == real.split("\nverify\n")[0]
-    t, f4 = report.clock(SOURCE.runtime_s), "${:.4f}".format
     for r in d.rows:
-        out = run(app, ["predict", "grid_shuffle", "--workers", str(r["workers"]), "--config", str(config)]).output
-        assert report.span(r["low"], r["high"], t, " to ") + f", point {t(r['point'])} (two-number estimate" in out
-        assert report.span(r["cost_point"], r["cost"], f4, " to ") + " per run" in out
-        two = two_number(SOURCE, r["workers"])
-        assert (r["point"], r["low"], r["high"]) == (two.point, two.low, two.high)
-    out = run(app, ["predict", "grid_shuffle", "--machine", "n2-standard-8", "--config", str(config)]).output
-    assert "stage estimator, experimental" in out and "two-number" not in out
+        assert (r["point"], r["low"], r["high"]) == two_number(SOURCE, r["workers"])
 
 
 def test_ingest_exit_codes(tmp_path):
@@ -512,7 +501,6 @@ def test_commands_on_an_empty_or_missing_history(tmp_path):
     for args in (
         ["accuracy"],
         ["accuracy", "grid_shuffle"],
-        ["predict", "grid_shuffle", "--workers", "4"],
         ["recommend", "grid_shuffle", "--dry-run"],
     ):
         result = run(app, [*args, "--db", missing, "--config", str(tmp_path / "none.toml")])
@@ -660,12 +648,9 @@ def test_cli_version_matches_package_metadata():
     assert result.exit_code == 0 and result.output.strip() == version("tula")
 
 
-def test_predict_and_recommend_commands(tmp_path):
-    """Supersedes 'predict stores a prediction': a what-if, deprecated, stores nothing; only a count to test is."""
+def test_only_a_count_to_test_is_stored(tmp_path):
     db, run = str(tmp_path / "tula.db"), CliRunner().invoke
     run(app, ["ingest", str(LOGS / "spark35"), "--db", db, "--instance-type", "n2-standard-4"])
-    out = run(app, ["predict", "fixture_shuffle", "--workers", "3", "--db", db]).output
-    assert "what-if:   3 workers" in out and "not stored" in out and "deprecated" in out
     out = run(app, ["recommend", "fixture_narrow", "--sla", "60", "--db", db]).output  # a 1-worker local run
     assert "keep: no allowed count is below the current one" in out and "level B: the range end" in out  # no gate
     assert (
@@ -698,28 +683,14 @@ def test_settings_file_sets_the_sla(tmp_path):
     assert run(app, ["accuracy", "--config", str(config)]).exit_code != 0
 
 
-def grid_history(tmp_path, sla, scores=0):
-    """A history with the shuffle job's 6-worker, 64 MB grid runs, a tula.toml allowing 2, 4 and 6 workers, and
-    `scores` checked predictions with conditions held, each scored by a copy of a source run."""
+def grid_history(tmp_path, sla):
+    """A history with the shuffle job's 6-worker, 64 MB grid runs, and a tula.toml allowing 2, 4 and 6 workers."""
     db, config = store.connect(tmp_path / "t.db"), tmp_path / "tula.toml"
     src = [
         r for r in grid() if r.job == "grid_shuffle" and r.config.workers == 6 and r.config.input_split_bytes == 64 * MB
     ]
     for r in src:
         store.add_run(db, r)
-    for i in range(scores):
-        store.add_prediction(
-            db, r.job, "predict", r.config, [r.app_id], r.input_bytes, r.runtime_s, r.runtime_s, None, None, {}
-        )
-        store.add_run(
-            db,
-            replace(
-                r,
-                app_id=f"score{i}",
-                runtime_s=r.runtime_s * (1 + i / 1000),
-                started_at=f"2999-01-01T00:00:{i:02}+00:00",
-            ),
-        )
     config.write_text(f'db = "{tmp_path / "t.db"}"\nworkers = [2, 4, 6]\n\n[jobs.grid_shuffle]\nsla_s = {sla}\n')
     library = decide(
         basis_runs(store.runs(db), "grid_shuffle"),
@@ -727,7 +698,6 @@ def grid_history(tmp_path, sla, scores=0):
         sla,
         prices,
         data("constants"),
-        store.residuals(db, "grid_shuffle"),
         instances,
     )
     return db, CliRunner().invoke(app, ["recommend", "grid_shuffle", "--config", str(config)]).output, library
@@ -746,36 +716,6 @@ def test_the_cli_shows_and_stores_the_library_decision_from_the_first_runs(tmp_p
     # only the count changes
     assert msgspec.json.decode(stored[4], type=Config) == replace(src[0].config, workers=4)
     assert (stored[5], stored[6]) == (row["point"], row["guarded"])
-
-
-def test_a_scored_trial_of_the_two_number_estimate_stays_out_of_the_stage_estimators_scores(tmp_path):
-    """Stored predictions name their estimator, and the scores behind `tula predict`'s bound and the level C line are
-    the stage estimator's alone, as before step 4."""
-    db, _, _ = grid_history(tmp_path, 100, scores=2)
-    src = basis_runs(store.runs(db), "grid_shuffle")
-    assert [
-        json.loads(x)["estimate"] for (x,) in db.execute("SELECT input_files FROM predictions WHERE kind = 'recommend'")
-    ] == ["two-number"]
-    store.add_run(
-        db,
-        replace(
-            src[0], app_id="trial", config=replace(src[0].config, workers=4), started_at="2999-01-02T00:00:00+00:00"
-        ),
-    )
-    assert [r[3] for r in store.predictions(db) if r[2] == "recommend"] == ["scored"]
-    assert len(store.residuals(db, "grid_shuffle")) == 2
-
-
-def test_the_cli_decides_the_same_with_19_own_scores(tmp_path):
-    """Supersedes the CLI's qualified bound from 19 own scores: they are reported and not used until step 8 filters
-    them by model version, so the decision is the one made without them."""
-    db, out, d = grid_history(tmp_path, 100, scores=19)
-    runs = basis_runs(store.runs(db), "grid_shuffle")
-    none = decide(runs, [2, 4, 6], 100, prices, data("constants"), (), instances)
-    assert (
-        len(store.residuals(db, "grid_shuffle")) == 19 and "own 19 scores" in out and f"test 4 workers: {d.why}" in out
-    )
-    assert (d.verdict, d.workers, d.rows, d.analysis) == (none.verdict, none.workers, none.rows, none.analysis)
 
 
 @pytest.mark.parametrize("sla, verdict", [(40, "no supported downsizing decision"), (70, "keep"), (85, "test")])

@@ -153,17 +153,11 @@ def test_a_missing_price_is_inspect_only_and_no_sla_is_an_estimate_without_a_tri
     assert "no runtime limit (SLA): the cheapest allowed count is 2 workers" in d.why
 
 
-def test_no_scores_are_needed_and_own_scores_change_nothing_yet():
+def test_the_first_run_is_enough_to_decide():
     """Supersedes the gate that withheld a decision without the job's own 19 scores (the worker-count analysis §9.4):
-    the grid margin decides from the first run. Own scores are reported, not used, until step 8 filters them by model
-    version."""
-    user = lambda sla, p50s, own=(): decide(
-        basis(), [2, 4], sla, prices, data("constants"), list(own), forecast=fixed(p50s)[0]
-    )
+    the grid margin decides from the first run."""
+    user = lambda sla, p50s: decide(basis(), [2, 4], sla, prices, constants, forecast=fixed(p50s)[0])
     assert user(120 * MINUTE, {4: 70, 2: 93})[:2] == ("test", 2)
-    with_scores = user(120 * MINUTE, {4: 70, 2: 93}, [0.3] * 19)
-    assert with_scores[:2] == ("test", 2) and with_scores.rows == user(120 * MINUTE, {4: 70, 2: 93}).rows
-    assert "own 19 scores would give level C at +35.0%, unused" in with_scores.evidence
     assert user(10**6, {4: 70, 2: 210})[:2] == ("keep", 4)
     assert user(60 * MINUTE, {4: 70, 2: 93})[:2] == ("no supported downsizing decision", 4)
 
@@ -173,15 +167,13 @@ def test_input_order_never_changes_a_decision():
         r for r in grid() if r.job == "grid_shuffle" and r.config.workers == 6 and r.config.input_split_bytes == 64 * MB
     ]
     for estimator in ("two-number", "stage"):
-        once = decide(runs, [2, 4, 6], 100.0, prices, data("constants"), (), instances, estimator=estimator)
+        once = decide(runs, [2, 4, 6], 100.0, prices, data("constants"), instances, estimator=estimator)
         for seed in range(5):
             shuffled, allowed = (
                 random.Random(seed).sample(runs, len(runs)),
                 random.Random(seed).sample([2, 4, 6, 6, 2], 5),
             )
-            assert (
-                decide(shuffled, allowed, 100.0, prices, data("constants"), (), instances, estimator=estimator) == once
-            )
+            assert decide(shuffled, allowed, 100.0, prices, data("constants"), instances, estimator=estimator) == once
 
 
 anywhere = {**prices, "min_workers": 1}  # contiguous counts from one worker, for the closed forms
@@ -414,14 +406,6 @@ def test_worked_example_from_one_log(billing, c0, n_econ, rows):
     assert decide([example], allowed, 85.0, prices, constants, billing=billing, margin=0.0)[:2] == ("test", 3)
     for r in d.rows:  # complete, from the first log
         assert None not in [v for k, v in r.items() if k not in ("break_even", "cost_slack", "rank")]
-
-
-def test_scores_change_no_estimate():
-    """The mathematics is the same with or without the job's own scores; only the evidence line notes them."""
-    plain = decide([example], [2, 3, 4, 6], 85.0, prices, constants, billing=WINDOW)
-    scored = decide([example], [2, 3, 4, 6], 85.0, prices, constants, [0.1] * 25, billing=WINDOW)
-    assert plain[:3] == scored[:3] and plain.rows == scored.rows and plain.analysis == scored.analysis
-    assert "level C" not in plain.evidence and "own 25 scores would give level C" in scored.evidence
 
 
 def test_every_rejected_count_says_why():

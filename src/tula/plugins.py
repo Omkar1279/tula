@@ -1,5 +1,5 @@
 """Plugin seams: collectors turn engine telemetry into WorkloadProfiles, price providers return price
-files, engine adapters own the engine's settings and runtime model. Plugins register through entry points in the
+files, engine adapters word a Config as the engine's settings. Plugins register through entry points in the
 groups tula.collectors, tula.prices and tula.adapters; the first-party ones register the same way."""
 
 from importlib.metadata import entry_points
@@ -19,10 +19,7 @@ class PriceProvider(Protocol):
 
 
 class EngineAdapter(Protocol):
-    engine: str
-
     def settings(self, config: Config) -> str: ...
-    def runtime(self, profile: WorkloadProfile, new: Config, delta_wave: float, move) -> float: ...  # move: stage.Move
 
 
 def load(group: str, name: str):
