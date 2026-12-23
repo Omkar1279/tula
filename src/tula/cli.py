@@ -1,13 +1,12 @@
-"""Command line, one responsibility each: ingest measures runs and checks the predictions they are trials of;
-recommend decides and records the trial prediction (--dry-run records nothing); accuracy reports checked predictions.
-predict, deprecated, is a what-if that records nothing. Every runtime, cost and decision comes from the library
-(model.decide, model.cost) and every report's wording from report.py; this module resolves settings, calls them and
-prints."""
+"""The command line. Every command loads a Session, decides or measures, shows a report and records at most one thing:
+ingest stores runs, recommend stores the trial prediction, and accuracy and predict (deprecated) store nothing. Every
+runtime, cost and decision comes from model and every report's wording from report."""
 
 import re
 import sqlite3
 from importlib.metadata import version as package_version
 from pathlib import Path
+from typing import Annotated, NamedTuple
 
 import msgspec
 import typer
@@ -15,7 +14,7 @@ from msgspec.structs import replace
 
 from . import model, plugins, report, store
 from .report import ERRORS
-from .schema import Job, Settings, WorkloadProfile
+from .schema import Config, Job, Settings, WorkloadProfile
 
 app = typer.Typer(
     add_completion=False,
@@ -25,15 +24,7 @@ app = typer.Typer(
 )
 
 
-@app.callback(invoke_without_command=True)
-def main(version: bool = typer.Option(False, "--version", is_eager=True, help="Show the installed Tula version.")):
-    if version:
-        typer.echo(package_version("tula"))
-        raise typer.Exit()
-
-
-DB = typer.Option(None, help="The SQLite history [default: from tula.toml, else tula.db].")
-CONFIG = typer.Option(Path("tula.toml"), "--config", help="Optional settings file.")
+# Options
 
 
 def seconds(text: str) -> float:
@@ -54,40 +45,115 @@ def share(text: str) -> float:
     return float(m[1]) / (100 if m[2] else 1)
 
 
+Db = Annotated[Path | None, typer.Option(help="The SQLite history [default: from tula.toml, else tula.db].")]
+ConfigFile = Annotated[Path, typer.Option("--config", help="Optional settings file.")]
+InstanceType = Annotated[
+    str | None,
+    typer.Option(
+        help="Machine type the runs used; event logs don't record it [default: the job's instance_type in tula.toml, "
+        "else instance_type there]."
+    ),
+]
+Sla = Annotated[
+    float | None,
+    typer.Option(
+        parser=seconds,
+        help="Runtime limit, such as 85s, 120m or 2h (a bare number is seconds), met by the guarded runtime "
+        "[default: the job's sla_s in tula.toml].",
+    ),
+]
+Margin = Annotated[
+    float | None,
+    typer.Option(
+        parser=share,
+        help="Margin on the SLA check, such as 10% [default: the grid preset for the job's class, fitted in-sample on "
+        "one Dataproc grid].",
+    ),
+]
+MaxVcpus = Annotated[
+    int | None,
+    typer.Option(help="vCPU quota for the cluster, masters included [default: max_vcpus in tula.toml]."),
+]
+Explain = Annotated[bool, typer.Option("--explain", help="Every count's numbers, the economics and the evidence.")]
+DryRun = Annotated[
+    bool,
+    typer.Option(
+        "--dry-run",
+        help="The same report, with nothing recorded: the history is opened read-only, so a pending trial keeps its "
+        "prediction.",
+    ),
+]
+OneJob = Annotated[str | None, typer.Argument(help="Only this job's predictions [default: every job].")]
+Research = Annotated[
+    bool,
+    typer.Option(
+        "--research",
+        help="Add the replay backtest and the validation check tables: benchmark evidence on the stage estimator, not "
+        "checked predictions.",
+    ),
+]
+PartitionMb = Annotated[int | None, typer.Option(help="Input split and AQE target size.")]
+Version = Annotated[bool, typer.Option("--version", is_eager=True, help="Show the installed Tula version.")]
+TULA_TOML = Path("tula.toml")
+
+
+# What the commands share
+
+
+class Session(NamedTuple):
+    """What every command works with, each part checked."""
+
+    settings: Settings
+    history: sqlite3.Connection
+    prices: dict
+    billing: model.Billing
+    constants: dict
+
+    @property
+    def instances(self) -> dict | None:
+        """The measured machine factors the price file names; without them, machine types are assumed equal per core."""
+        name = self.prices.get("instances")
+        return model.data(f"instances/{name}") if name else None
+
+    def job(self, name: str) -> Job:
+        """The job's own settings, all unset when tula.toml doesn't name it."""
+        return self.settings.jobs.get(name, Job())
+
+    def instance_type(self, job: str) -> str | None:
+        return self.job(job).instance_type or self.settings.instance_type
+
+
 def fail(message: str):
     typer.echo(message, err=True)
     raise typer.Exit(1)
 
 
-def _setup(config: Path, db: Path | None, write: bool = False):
-    """Settings, the history, the prices and the billing basis, each checked before any command uses them. Only a
-    command that records opens the history for writing; the rest open it read-only, so they can't change it."""
+def _load(config: Path, db: Path | None, write: bool = False) -> Session:
+    """Only a command that records opens the history for writing; the rest open it read-only, so they can't change
+    it."""
     try:
-        cfg = Settings.load(config)
+        settings = Settings.load(config)
     except msgspec.DecodeError as e:
         fail(f"{config}: {e}")
-    prices = plugins.load("prices", cfg.price_provider).prices(cfg.prices)
-    billing = model.Billing(cfg.billing, cfg.cluster_overhead_s, cfg.master)
+    prices = plugins.load("prices", settings.price_provider).prices(settings.prices)
+    billing = model.Billing(settings.billing, settings.cluster_overhead_s, settings.master)
     try:
         model.billed_terms(billing, prices)
     except ValueError as e:
         fail(ERRORS["billing"].format(config=config, error=e))
+    path = db or settings.db
     try:
-        return cfg, store.connect(db or cfg.db, readonly=not write), prices, billing
+        history = store.connect(path, readonly=not write)
     except store.UnsupportedSchemaError as e:
         fail(str(e))
     except sqlite3.OperationalError:
-        fail(ERRORS["no history"].format(db=db or cfg.db))
+        fail(ERRORS["no history"].format(db=path))
+    return Session(settings, history, prices, billing, model.data("constants"))
 
 
-def _instances(prices: dict) -> dict | None:
-    """The measured machine factors the price file names; without them, machine types are assumed equal per core."""
-    return model.data(f"instances/{prices['instances']}") if prices.get("instances") else None
-
-
-def _runs(con, job: str) -> tuple[list, list]:
+def _runs(s: Session, job: str) -> tuple[list[WorkloadProfile], list[WorkloadProfile]]:
     """The job's basis runs (none when no run is complete) and every stored run of it; an unknown job is an error."""
-    every = store.runs(con)
+    every = store.runs(s.history)
     mine = [p for p in every if p.job == job]
     if not mine:
         jobs = ", ".join(sorted({p.job for p in every}))
@@ -98,229 +164,231 @@ def _runs(con, job: str) -> tuple[list, list]:
         return [], mine
 
 
-def _measured(collector, files: list[Path], instance_type: str | None, cfg: Settings, config: Path) -> WorkloadProfile:
-    """One run's profile with its machine type, which event logs don't record; ValueError when nothing names it."""
-    p = collector.collect(files, instance_type)
-    machine = p.config.instance_type or cfg.jobs.get(p.job, Job()).instance_type or cfg.instance_type
+@app.callback(invoke_without_command=True)
+def main(version: Version = False):
+    if version:
+        typer.echo(package_version("tula"))
+        raise typer.Exit()
+
+
+# ingest
+
+
+@app.command()
+def ingest(paths: list[Path], db: Db = None, config: ConfigFile = TULA_TOML, instance_type: InstanceType = None):
+    """Read Spark event logs, score their completeness, store each run once and check the predictions they are trials of.
+    Exit 1 when no input was stored or already stored: every one skipped, or none found."""
+    s = _load(config, db, write=True)
+    collector = plugins.load("collectors", s.settings.collector)
+    logs, skipped = collector.find(paths)
+    stored, ready = {True: 0, False: 0}, set()  # runs by whether they are new; jobs with a new complete run
+    for files in logs:
+        try:
+            p = _with_machine(s, collector.collect(files, instance_type), config)
+        except (ValueError, OSError) as e:
+            skipped.append((files[0], str(e)))
+            continue
+        new = _store_run(s, p)
+        stored[new] += 1
+        if new and p.completeness >= model.MIN_COMPLETENESS:
+            ready.add(p.job)
+    typer.echo(report.ingest_total(stored[True], stored[False], skipped))
+    if not any(stored.values()):
+        fail(ERRORS["all skipped" if skipped else "no logs"])
+    if ready:
+        job = ready.pop() if len(ready) == 1 else "<job>"
+        typer.echo(report.recommend_next(job, has_sla=bool(s.job(job).sla_s)))
+
+
+def _with_machine(s: Session, p: WorkloadProfile, config: Path) -> WorkloadProfile:
+    """The run with its machine type, which event logs don't record; ValueError when nothing names it."""
+    machine = p.config.instance_type or s.instance_type(p.job)
     if not machine:
         raise ValueError(ERRORS["unknown machine"].format(job=p.job, config=config))
     return replace(p, config=replace(p.config, instance_type=machine))
 
 
-@app.command()
-def ingest(
-    paths: list[Path],
-    db: Path = DB,
-    config: Path = CONFIG,
-    instance_type: str = typer.Option(
-        None,
-        help="Machine type the runs used; event logs don't record it [default: "
-        "the job's instance_type in tula.toml, else instance_type there].",
-    ),
-):
-    """Read Spark event logs, score their completeness, store each run once and check the predictions they are trials of.
-    Exit 1 when no input was stored or already stored: every one skipped, or none found."""
-    cfg, con, prices, billing = _setup(config, db, write=True)
-    collector = plugins.load("collectors", cfg.collector)
-    logs, skipped = collector.find(paths)
-    added, stored = [], [0, 0]  # stored: new runs, runs already in the history
-    for files in logs:
-        try:
-            p = _measured(collector, files, instance_type, cfg, config)
-        except (ValueError, OSError) as e:
-            skipped.append((files[0], str(e)))
-            continue
-        before = store.trial(con, p)  # the prediction this run is a trial of, and the run that checks it until now
-        new = store.add_run(con, p, model.cost(p.config, p.runtime_s, prices, billing))
-        stored[not new] += 1
-        typer.echo(report.ingested(p, new))
-        if not new:
-            continue
-        for scored in store.predictions(con, scored_app_id=p.app_id):
-            typer.echo(report.score(scored, billing, prices))
+def _store_run(s: Session, p: WorkloadProfile) -> bool:
+    """Store one run and show it with the predictions it checks. False when it was stored already."""
+    before = store.trial(s.history, p)  # the prediction this run is a trial of, and the run that checks it until now
+    new = store.add_run(s.history, p, model.cost(p.config, p.runtime_s, s.prices, s.billing))
+    typer.echo(report.ingested(p, new))
+    if new:
+        for scored in store.predictions(s.history, scored_app_id=p.app_id):
+            typer.echo(report.score(scored, s.billing, s.prices))
         if before and before[1] and before[2]:
             typer.echo(report.TAKES.format(*before))
-        if why := store.unscored(con, p):
+        if why := store.unscored(s.history, p):
             typer.echo(report.CHECKS_NONE.format(why))
-        if p.completeness >= model.MIN_COMPLETENESS:
-            added.append(p.job)
-    typer.echo(report.ingest_total(*stored, skipped))
-    if not sum(stored):
-        fail(ERRORS["all skipped" if skipped else "no logs"])
-    if added:
-        job = added[0] if len(set(added)) == 1 else "<job>"
-        sla = "" if cfg.jobs.get(job, Job()).sla_s else " --sla <runtime limit, e.g. 2h>"
-        typer.echo(f"next: tula recommend {job}{sla}")
+    return new
 
 
-@app.command(hidden=True, deprecated=True)
-def predict(
-    job: str,
-    workers: int = typer.Option(None),
-    machine: str = typer.Option(None),
-    db: Path = DB,
-    config: Path = CONFIG,
-    partition_mb: int = typer.Option(None, help="Input split and AQE target size."),
-):
-    """Deprecated: use tula recommend JOB --dry-run. A what-if, never stored, so it can't supersede or take the score
-    of a trial prediction. With only the worker count changed, its numbers are decide()'s, the ones tula recommend
-    prints; a machine-type or partition what-if uses the stage estimator, experimental and outside the supported worker-count trial."""
-    _, con, prices, billing = _setup(config, db)
-    constants, (runs, _) = model.data("constants"), _runs(con, job)
-    if not runs:
-        fail(ERRORS["no complete run"].format(job=job, hint=report.HINTS["no complete run"]))
-    c, p = runs[0].config, runs[-1]
-    size = (partition_mb << 20) if partition_mb else None
-    new = replace(
-        model.move(c, machine or c.instance_type, prices["machines"]),
-        workers=workers or c.workers,
-        input_split_bytes=size or c.input_split_bytes,
-        shuffle_partition_bytes=size or c.shuffle_partition_bytes,
-    )
-    t = report.clock(p.runtime_s)
-    typer.echo(report.current_config(runs, constants, billing, prices))
-    # Only the worker count changes: the worker-count estimate, as recommend's row.
-    if replace(new, workers=c.workers) == c:
-        d = model.decide(runs, [new.workers], None, prices, constants, billing=billing)
-        unlisted = {"workers": new.workers, "point": None, "reason": d.why}
-        row = next((r for r in d.rows if r["workers"] == new.workers), unlisted)
-        typer.echo(report.worker_what_if(row, c.workers, t))
-    else:
-        p50, p95 = model.estimate(
-            runs, new, constants, store.residuals(con, job), _instances(prices), prices["machines"]
-        )
-        typer.echo(report.stage_what_if(new, p50, p95, model.cost(new, p50, prices, billing), t))
-    typer.echo(report.WHAT_IF_NOT_STORED)
+# recommend
 
 
 @app.command()
 def recommend(
     job: str,
-    sla: float = typer.Option(
-        None,
-        parser=seconds,
-        help="Runtime limit, such as 85s, 120m or 2h (a bare number "
-        "is seconds), met by the guarded runtime [default: the job's sla_s in tula.toml].",
-    ),
-    margin: float = typer.Option(
-        None,
-        parser=share,
-        help="Margin on the SLA check, such as 10% [default: the "
-        "grid preset for the job's class, fitted in-sample on one Dataproc grid].",
-    ),
-    explain: bool = typer.Option(False, "--explain", help="Every count's numbers, the economics and the evidence."),
-    db: Path = DB,
-    config: Path = CONFIG,
-    max_vcpus: int = typer.Option(
-        None, help="vCPU quota for the cluster, masters included [default: max_vcpus in tula.toml]."
-    ),
-    dry_run: bool = typer.Option(
-        False,
-        "--dry-run",
-        help="The same report, with nothing recorded: the history "
-        "is opened read-only, so a pending trial keeps its prediction.",
-    ),
+    sla: Sla = None,
+    margin: Margin = None,
+    explain: Explain = False,
+    db: Db = None,
+    config: ConfigFile = TULA_TOML,
+    max_vcpus: MaxVcpus = None,
+    dry_run: DryRun = False,
 ):
     """Test a smaller worker count, keep the current one, or say what is missing (see docs/model.md). Only the worker
     count changes. A count to test is recorded as the trial prediction, its point estimate as p50 and its guarded
     runtime as the upper value, to be checked by the next run with it; --dry-run records nothing."""
-    cfg, con, prices, billing = _setup(config, db, write=not dry_run)
-    constants, (runs, every) = model.data("constants"), _runs(con, job)
-    sla = sla if sla is not None else cfg.jobs.get(job, Job()).sla_s
-    p = (runs or every)[-1]
-    c = p.config
-    if cfg.workers and any(w < 1 for w in cfg.workers):
+    s = _load(config, db, write=not dry_run)
+    runs, every = _runs(s, job)
+    allowed, quota = _limits(s, config, max_vcpus)
+    view = _decide(s, runs, every, allowed, sla if sla is not None else s.job(job).sla_s, quota, margin)
+    typer.echo(report.recommend(view, every[-3:], store.predictions(s.history, job), explain))
+    if view.trial and dry_run:
+        typer.echo(report.DRY_RUN.format(workers=view.d.workers))
+    elif view.trial:
+        trial = replace(view.c, workers=view.d.workers)
+        spark_settings = plugins.load("adapters", s.settings.adapter).settings(trial)
+        pid = _store_trial(s, view, trial)
+        typer.echo(report.trial_steps(view, spark_settings, pid, machine_known=bool(s.instance_type(job))))
+
+
+def _limits(s: Session, config: Path, max_vcpus: int | None) -> tuple[list[int], int | None]:
+    """The worker counts tula.toml allows (none: every count from the platform's minimum) and the vCPU quota."""
+    if any(w < 1 for w in s.settings.workers):
         fail(ERRORS["workers"].format(config=config))
-    quota = max_vcpus if max_vcpus is not None else cfg.max_vcpus
+    quota = max_vcpus if max_vcpus is not None else s.settings.max_vcpus
     if quota is not None and quota < 1:
         fail(ERRORS["max_vcpus"].format(config=config))
+    return s.settings.workers, quota
+
+
+def _decide(
+    s: Session,
+    runs: list[WorkloadProfile],
+    every: list[WorkloadProfile],
+    allowed: list[int],
+    sla: float | None,
+    quota: int | None,
+    margin: float | None,
+) -> report.View:
+    p = (runs or every)[-1]
     d = model.decide(
         runs,
-        cfg.workers or list(range(prices["min_workers"], c.workers + 1)),
+        allowed or list(range(s.prices["min_workers"], p.config.workers + 1)),
         sla,
-        prices,
-        constants,
-        store.residuals(con, job),
-        _instances(prices),
+        s.prices,
+        s.constants,
+        store.residuals(s.history, p.job),
+        s.instances,
         quota,
-        billing,
+        s.billing,
         margin,
     )
-    view = report.View(p, len(runs), d, sla, billing, prices)
-    typer.echo(report.verdict(view))
-    typer.echo(report.context(view))
-    if d.verdict == "inspect only":
-        typer.echo(report.inspect_only(view, every[-3:]))
-        return
-    typer.echo(report.comparison(view))
-    typer.echo(report.counts(view))
-    typer.echo(report.risks(view))
-    typer.echo(report.track_record(view, store.predictions(con, job)))
-    if explain:
-        typer.echo(report.explain(view))
-    trial = view.trial
-    if not trial:
-        typer.echo(report.next_step(view))
-        return
-    if dry_run:
-        typer.echo(report.DRY_RUN.format(workers=d.workers))
-        return
-    new = replace(c, workers=d.workers)
-    sources = {
-        "prices": prices["source"],
-        "constants": constants["source"],
-        "estimate": "two-number",
-        "range": [trial["low"], trial["high"]],
-        "sla_s": sla,
-        "margin": d.analysis["margin"],
-        "billing": billing.basis,
-        "price_fingerprint": report.price_fingerprint(prices),
-        "master": billing.master,
-        "cluster_overhead_s": billing.overhead_s,
-    }
-    pid = store.add_prediction(
-        con,
-        job,
+    return report.View(p, runs, d, sla, s.billing, s.prices)
+
+
+def _store_trial(s: Session, v: report.View, trial: Config) -> str:
+    """Record the count to test as the job's trial prediction, with the terms its saving can later be compared on."""
+    row, analysis = v.trial, v.d.analysis
+    return store.add_prediction(
+        s.history,
+        v.p.job,
         "recommend",
-        new,
-        [p.app_id for p in runs],
-        runs[0].input_bytes,
-        trial["point"],
-        trial["guarded"],
-        trial["cost_point"],
-        d.analysis["baseline_cost"],
-        sources,
+        trial,
+        [p.app_id for p in v.runs],
+        v.runs[0].input_bytes,
+        row["point"],
+        row["guarded"],
+        row["cost_point"],
+        analysis["baseline_cost"],
+        {
+            "prices": s.prices["source"],
+            "constants": s.constants["source"],
+            "estimate": "two-number",
+            "range": [row["low"], row["high"]],
+            "sla_s": v.sla,
+            "margin": analysis["margin"],
+            "billing": s.billing.basis,
+            "price_fingerprint": report.price_fingerprint(s.prices),
+            "master": s.billing.master,
+            "cluster_overhead_s": s.billing.overhead_s,
+        },
     )
-    known = cfg.jobs.get(job, Job()).instance_type or cfg.instance_type
-    needs = "" if known else f" --instance-type {c.instance_type}"
-    typer.echo(report.trial_steps(view, plugins.load("adapters", cfg.adapter).settings(new), needs, pid))
+
+
+# accuracy
 
 
 @app.command()
 def accuracy(
-    job: str = typer.Argument(None, help="Only this job's predictions [default: every job]."),
-    db: Path = DB,
-    config: Path = CONFIG,
-    research: bool = typer.Option(
-        False,
-        "--research",
-        help="Add the replay backtest and the validation check tables: "
-        "benchmark evidence on the stage estimator, not checked predictions.",
-    ),
+    job: OneJob = None,
+    db: Db = None,
+    config: ConfigFile = TULA_TOML,
+    research: Research = False,
 ):
     """Checked predictions, read-only: each stored prediction and what checked it, then forecast accuracy, guarded
     runtime coverage, SLA compliance and realized savings, each over its own trials."""
-    _, con, prices, billing = _setup(config, db)
+    s = _load(config, db)
     if job:
-        _runs(con, job)  # a job the history doesn't hold is an error
-    rows = store.predictions(con, job)
-    typer.echo(report.accuracy(job, rows, billing, prices))
-    if not research:
-        typer.echo(report.RESEARCH_HINT)
-        return
-    runs, factors, machines = store.runs(con), _instances(prices), prices["machines"]
-    if check := report.validation(rows, runs):
-        typer.echo(check)
-    typer.echo(report.backtest(model.backtest(runs, factors, machines), job))
+        _runs(s, job)  # a job the history doesn't hold is an error
+    stored = store.predictions(s.history, job)
+    typer.echo(report.accuracy(job, stored, s.billing, s.prices))
+    typer.echo(_research(s, job, stored) if research else report.RESEARCH_HINT)
+
+
+def _research(s: Session, job: str | None, stored: list) -> str:
+    runs, machines = store.runs(s.history), s.prices["machines"]
+    parts = [report.validation(stored, runs), report.backtest(model.backtest(runs, s.instances, machines), job)]
     if not job:  # the held-out check pools every job of a class
-        typer.echo(report.held_out(model.held_out(runs, model.data("constants"), factors, machines)))
+        parts.append(report.held_out(model.held_out(runs, s.constants, s.instances, machines)))
+    return "\n".join(part for part in parts if part)
+
+
+# predict
+
+
+@app.command(hidden=True, deprecated=True)
+def predict(
+    job: str,
+    workers: int | None = None,
+    machine: str | None = None,
+    db: Db = None,
+    config: ConfigFile = TULA_TOML,
+    partition_mb: PartitionMb = None,
+):
+    """Deprecated: use tula recommend JOB --dry-run. A what-if, never stored, so it can't supersede or take the score
+    of a trial prediction. With only the worker count changed, its numbers are decide()'s, the ones tula recommend
+    prints; a machine-type or partition what-if uses the stage estimator, experimental and outside the supported
+    worker-count trial."""
+    s = _load(config, db)
+    runs, _ = _runs(s, job)
+    if not runs:
+        fail(ERRORS["no complete run"].format(job=job, hint=report.HINTS["no complete run"]))
+    now, size = runs[0].config, partition_mb << 20 if partition_mb else None
+    new = replace(
+        model.move(now, machine or now.instance_type, s.prices["machines"]),
+        workers=workers or now.workers,
+        input_split_bytes=size or now.input_split_bytes,
+        shuffle_partition_bytes=size or now.shuffle_partition_bytes,
+    )
+    typer.echo(report.current_config(runs, s.constants, s.billing, s.prices))
+    only_workers = replace(new, workers=now.workers) == now
+    typer.echo(_worker_what_if(s, runs, new) if only_workers else _stage_what_if(s, runs, new))
+    typer.echo(report.WHAT_IF_NOT_STORED)
+
+
+def _worker_what_if(s: Session, runs: list[WorkloadProfile], new: Config) -> str:
+    """The worker-count estimate, as recommend's row."""
+    d = model.decide(runs, [new.workers], None, s.prices, s.constants, billing=s.billing)
+    unlisted = {"workers": new.workers, "point": None, "reason": d.why}
+    row = next((r for r in d.rows if r["workers"] == new.workers), unlisted)
+    return report.worker_what_if(row, runs[0].config.workers, report.clock(runs[-1].runtime_s))
+
+
+def _stage_what_if(s: Session, runs: list[WorkloadProfile], new: Config) -> str:
+    own = store.residuals(s.history, runs[0].job)
+    p50, p95 = model.estimate(runs, new, s.constants, own, s.instances, s.prices["machines"])
+    cost = model.cost(new, p50, s.prices, s.billing)
+    return report.stage_what_if(new, p50, p95, cost, report.clock(runs[-1].runtime_s))

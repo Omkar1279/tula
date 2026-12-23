@@ -246,14 +246,18 @@ def ingest_total(added: int, stored: int, skipped: list[tuple]) -> str:
     return "\n".join([*lines, f"{plural(added, 'run')} added, {stored} already stored, {len(skipped)} skipped"])
 
 
+def recommend_next(job: str, has_sla: bool) -> str:
+    return f"next: tula recommend {job}" + ("" if has_sla else " --sla <runtime limit, e.g. 2h>")
+
+
 # recommend
 
 
 class View(NamedTuple):
-    """What recommend's report is made from. Each function below prints one part of it."""
+    """What recommend's report is made from. Each function below words one part of it."""
 
     p: WorkloadProfile  # the job's latest usable run, at its current config
-    runs: int  # complete runs at that config
+    runs: list[WorkloadProfile]  # the job's complete runs at that config
     d: model.Decision
     sla: float | None
     billing: model.Billing
@@ -276,6 +280,19 @@ class View(NamedTuple):
         return next(r for r in self.d.rows if r["workers"] == workers)
 
 
+def recommend(v: View, latest: list[WorkloadProfile], stored: list[Prediction], explained: bool) -> str:
+    """The whole report, up to what to do about a trial: the job's `latest` runs matter only when none can be used."""
+    parts = [verdict(v), context(v)]
+    if v.d.verdict == "inspect only":
+        return "\n".join([*parts, inspect_only(v, latest)])
+    parts += [comparison(v), counts(v), risks(v), track_record(v, stored)]
+    if explained:
+        parts.append(explain(v))
+    if not v.trial:
+        parts.append(next_step(v))
+    return "\n".join(parts)
+
+
 def verdict(v: View) -> str:
     return f"{v.d.verdict}{f' {v.d.workers} workers' if v.trial else ''}: {v.d.why}"
 
@@ -289,7 +306,7 @@ def context(v: View) -> str:
             f"({v.billing.master or c.instance_type}): {money(rate * 3600)} per hour"
         )
     return (
-        f"\n{v.p.job} · {plural(v.runs, 'complete run')} · {c.workers} × {c.instance_type}, "
+        f"\n{v.p.job} · {plural(len(v.runs), 'complete run')} · {c.workers} × {c.instance_type}, "
         f"{plural(c.executors_per_node, 'executor')} × {plural(c.cores_per_executor, 'core')} per worker · "
         f"Spark {v.p.engine_version} · {v.p.shape()['class']}\n"
         f"billing   {basis(v.billing, v.prices)}\n"
@@ -418,7 +435,7 @@ def risks(v: View) -> str:
         found.append(_saving_at_risk(v))
     if cls != "shuffle-heavy":
         found.append(RISKS["class"].format(job=v.p.job, cls=cls))
-    if v.runs == 1:
+    if len(v.runs) == 1:
         found.append(RISKS["one run"])
     if v.trial:
         found.append(RISKS["assumed"])
@@ -522,13 +539,14 @@ def next_step(v: View) -> str:
     return f"\nnext      {message}"
 
 
-def trial_steps(v: View, settings: str, ingest_option: str, pid: str) -> str:
-    """How to run the trial and check its prediction."""
+def trial_steps(v: View, settings: str, pid: str, machine_known: bool) -> str:
+    """How to run the trial and check its prediction. Ingest needs the machine type when no setting names it."""
     job, workers = v.p.job, v.d.workers
+    option = "" if machine_known else f" --instance-type {v.c.instance_type}"
     return (
         f"\nverify\n  1. Run {job} once on {workers} workers, everything else unchanged, with these Spark "
         f"settings:\n     {settings}\n"
-        f"  2. tula ingest <that run's event log>{ingest_option}\n"
+        f"  2. tula ingest <that run's event log>{option}\n"
         f"     The first {workers}-worker run to start after now is scored against prediction {pid}: its runtime "
         "against the range, the SLA, and its cost against now.\n"
         f"  Rerunning tula recommend for {job} replaces this prediction only for runs that start after that: a trial "
