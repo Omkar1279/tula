@@ -11,17 +11,11 @@ import zstandard
 from msgspec.structs import replace
 from typer.testing import CliRunner
 
-from tula import model, spark, store
+from tula import spark, store
 from tula.cli import app
+from tula.runtime import basis, conditions, two_number
 
-FIXTURES = Path(__file__).parent / "fixtures"
-LOGS = FIXTURES / "eventlogs"
-
-
-def profiles(version: str) -> dict:
-    logs, skipped = spark.find_logs([LOGS / version])
-    assert len(logs) == 3 and not skipped
-    return {p.job: p for p in map(spark.collect, logs)}
+from samples import FIXTURES, LOGS, prediction, profiles
 
 
 def log_file(job: str) -> Path:  # the Spark 3.5 log, a single plain file, of one fixture job
@@ -129,14 +123,14 @@ def test_a_run_with_a_failed_spark_job_is_never_a_baseline(tmp_path):
     ]
     assert "secret" not in str(p)
     with pytest.raises(ValueError, match="no complete run"):
-        model.basis([p], p.job)
+        basis([p], p.job)
 
 
 def test_an_aborted_trial_is_a_failed_trial(tmp_path):
     """An abort ends early, so its runtime would look fast and cheap."""
     p = replace(spark.collect([edited(tmp_path, abort)]), started_at="2999-01-01T00:00:00+00:00")
     db = store.connect(tmp_path / "tula.db")
-    store.add_prediction(db, p.job, "recommend", p.config, ["x"], 1e9, 60.0, 80.0, 0.02, 0.03, {})
+    store.add_prediction(db, prediction(p.config))
     store.add_run(db, p)
     assert db.execute("SELECT status, actual_runtime_s FROM predictions").fetchall() == [("failed", None)]
 
@@ -145,8 +139,8 @@ def test_a_gpu_run_neither_blocks_nor_checks_a_cpu_job():
     cpu = replace(spark.collect([log_file("fixture_shuffle")]), started_at="2026-01-01T00:00:00+00:00")
     extensions = {"spark": cpu.extensions["spark"] | {"gpu": True}}
     gpu = replace(cpu, app_id="gpu", started_at="2026-01-02T00:00:00+00:00", extensions=extensions)
-    assert model.basis([cpu, gpu], cpu.job) == [cpu] and model.basis([gpu], cpu.job) == [gpu]
-    assert model.conditions([cpu], gpu) == ["GPU"] and model.conditions([gpu], gpu) == []
+    assert basis([cpu, gpu], cpu.job) == [cpu] and basis([gpu], cpu.job) == [gpu]
+    assert conditions([cpu], gpu) == ["GPU"] and conditions([gpu], gpu) == []
 
 
 def test_a_restarted_driver_is_a_run_of_its_own(tmp_path):
@@ -166,7 +160,7 @@ def test_a_restarted_driver_is_a_run_of_its_own(tmp_path):
     assert first.app_id == plain.app_id and second.app_id == f"{plain.app_id}_2"
     db = store.connect(tmp_path / "tula.db")
     assert store.add_run(db, first) and store.add_run(db, second) and not store.add_run(db, second)
-    assert [p.app_id for p in model.basis(store.runs(db), plain.job)] == [second.app_id]
+    assert [p.app_id for p in basis(store.runs(db), plain.job)] == [second.app_id]
 
 
 def test_a_databricks_log_is_refused_by_name(tmp_path):
@@ -200,10 +194,10 @@ def test_a_gpu_run_gets_no_worker_count(tmp_path, setting, gpu):
 
     p = spark.collect([edited(tmp_path, change)])
     if not gpu:
-        assert model.two_number(p, p.config.workers).point == p.runtime_s
+        assert two_number(p, p.config.workers).point == p.runtime_s
         return
     with pytest.raises(ValueError, match="GPU"):
-        model.two_number(p, p.config.workers)
+        two_number(p, p.config.workers)
 
 
 def test_a_log_with_no_readable_task_names_its_spark_version(tmp_path):

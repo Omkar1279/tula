@@ -1,6 +1,6 @@
 # Invariants
 
-A refactor changes none of the behaviour below, and neither do the rules in CLAUDE.md's "Architecture" section. To change any of it on purpose, the change has to be the point of the work, and the commit says why.
+A refactor changes none of the behaviour below, and neither do the "Rules that must hold" in `docs/architecture.md`. To change any of it on purpose, the change has to be the point of the work, and the commit says why.
 
 ## Numbers
 
@@ -38,25 +38,27 @@ A refactor changes none of the behaviour below, and neither do the rules in CLAU
   - Profiles live in SQLite and in the golden JSON.
   - `Settings` refuses unknown keys.
 - **SQLite.**
-  - The `_DDL` column order is fixed, because `INSERT` is positional, and so is `PRAGMA user_version = 2`.
-  - `store.predictions` returns tuples in a column order that `cli.py` indexes by position.
+  - The `runs` column order in `_DDL` is fixed, because its `INSERT` is positional. Raise `store.VERSION` with any
+    change to `_DDL`.
+  - A `Prediction` is stored as JSON, as made. The columns after it hold what became of it, and `store.predictions`
+    joins the two.
 - **`Decision`.**
   - Its field order is fixed; tests unpack it as a 6-tuple.
   - Its verdict strings are fixed.
   - Its row keys are fixed.
   - `evidence` is split on `"; "`.
-  - `cli.HINTS` matches substrings of `decide()`'s `why`.
+  - `report.HINTS` matches substrings of `decide()`'s `why`.
 
 ## Safety checks
 
 These protect a user's history and their saving figures. Keep each check, its order and its message.
 
-- **History schema.** `store.connect` checks an existing file before anything writes to it: `user_version` 2, then
+- **History schema.** `store.connect` checks an existing file before anything writes to it: `store.VERSION`, then
   the columns, foreign keys, triggers and indexes of `_DDL`. An unsupported file raises `UnsupportedSchemaError`
-  and is left byte-identical. A read-only open never creates a file. `test_store_schema.py` pins this.
-- **Like-for-like savings.** A trial prediction's `input_files` records `billing`, `prices`, `price_fingerprint` (the
-  SHA-256 of the whole price data, not just its source label), `master` and `cluster_overhead_s`. `_priced_otherwise` names every
-  one that differs from today's or is missing, and a trial priced otherwise claims no saving.
+  and is left byte-identical. A read-only open never creates a file. `test_store.py` pins this.
+- **Like-for-like savings.** A trial prediction's `Terms` record the billing basis, the price source, the price
+  fingerprint (the SHA-256 of the whole price data, not just its source label), the master type and the cluster
+  overhead. `report.priced_otherwise` names every one that differs from today's, and such a trial claims no saving.
 - **Settings.** `recommend` refuses `workers` below 1 and `max_vcpus` below 1 before it decides anything.
 
 ## Command line
@@ -77,7 +79,7 @@ Some names look unused inside the repository but are part of the API. Keep:
 - the entry-point plugins (`SparkCollector`, `SparkAdapter`, `TomlPrices`);
 - the `plugins.py` Protocols;
 - `testing.py`;
-- every `model` function a benchmark imports, public or private;
+- every calculation function a benchmark imports, public or private;
 - `Stage` fields that only the stored profile reads.
 
 ## Coupling between files
@@ -85,6 +87,6 @@ Some names look unused inside the repository but are part of the API. Keep:
 - **Benchmarks.** Private benchmarks, when present, import `tula` functions and each other by name; the maintainer's
   private notes (see CLAUDE.md) list those couplings.
 - **Tests.**
-  - Test modules import helpers and data from one another: `profiles`, `LOGS`, `grid`, `four`, `p`, `agrees`,
-    `example`, `numbers` and `runs`.
+  - Each module has one test file. `tests/samples.py` holds the data and helpers that several of them share; test
+    modules never import from one another.
   - There is no `conftest.py` and no `__init__.py`, and none should be added.

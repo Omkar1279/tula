@@ -2,7 +2,8 @@
 compute, on each billing basis, with the chain floor beside the forecast; `tula ingest` says what a trial verified.
 Golden outputs: set TULA_REGEN=1 after a deliberate change and review the diff in tests/fixtures/expected/."""
 
-import hashlib, json, os, re, sqlite3
+import hashlib, os, re, sqlite3
+from importlib.metadata import version
 from pathlib import Path
 
 import msgspec
@@ -12,26 +13,31 @@ import typer
 from msgspec.structs import replace
 from typer.testing import CliRunner
 
-from tula import cli, model, spark, store
+from tula import cli, spark, store
 from tula.cli import app
-from tula.schema import WorkloadProfile
+from tula.cost import Billing, terms
+from tula.decision import Decision, decide
+from tula.evaluation import evaluate
+from tula.runtime import MIN_COMPLETENESS, basis as basis_runs, floor, two_number
+from tula.schema import Settings, WorkloadProfile, data
 
-ROOT = Path(__file__).parents[1]
-EXPECTED, LOGS = ROOT / "tests/fixtures/expected", ROOT / "tests/fixtures/eventlogs"
+from samples import LOGS, MB, ROOT, constants, grid, instances, prediction, prices
+
+EXPECTED = ROOT / "tests/fixtures/expected"
 GRID = msgspec.json.decode((ROOT / "benchmarks/results/dataproc-grid-n2.json").read_bytes(), type=list[WorkloadProfile])
 # the worker-count analysis §10's shuffle run
 SOURCE = next(p for p in GRID if p.app_id == "application_1797605853235_0003")
 TRIAL = next(p for p in GRID if p.app_id == "application_1797602894442_0027")  # a 4-worker run of the same job
-ALLOWED, prices, constants = [2, 3, 4, 5, 6, 8, 12], model.data("prices/gcp-us-central1"), model.data("constants")
+ALLOWED = [2, 3, 4, 5, 6, 8, 12]
 BASES = {
-    "window": model.Billing("window"),
-    "lifecycle": model.Billing("lifecycle", overhead_s=275.0),
-    "window+min": model.Billing(),
+    "window": Billing("window"),
+    "lifecycle": Billing("lifecycle", overhead_s=275.0),
+    "window+min": Billing(),
 }
 run = CliRunner().invoke
 
 
-def agrees(out: str, d: model.Decision) -> None:
+def agrees(out: str, d: Decision) -> None:
     """The report shows decide()'s decision: its verdict line first and unchanged (benchmarks/before_after.py and
     decision_paths.py read it), its evidence, and every count's numbers as the library computed them, to the printed
     precision (seconds here)."""
@@ -135,7 +141,7 @@ def test_worked_example_worked_example_through_the_cli(tmp_path, basis, c0, guar
     window basis meeting the SLA doesn't guarantee the saving, and the report says so."""
     _, config = history(tmp_path, basis)
     out = run(app, ["recommend", "grid_shuffle", "--sla", "85s", "--config", str(config)]).output
-    d = model.decide([SOURCE], ALLOWED, 85.0, prices, constants, billing=BASES[basis])
+    d = decide([SOURCE], ALLOWED, 85.0, prices, constants, billing=BASES[basis])
     agrees(out, d)
     assert out.startswith("test 4 workers") and f"{c0} (list price)" in out and "52.5 s to 56.0 s" in out
     assert "checked at 71.9 s, the range end +28.3%: 13.1 s headroom" in out
@@ -164,47 +170,37 @@ def test_the_cli_shows_the_library_decision_on_every_basis(tmp_path, basis, marg
             *(["--margin", margin] if margin else []),
         ],
     ).output
-    d = model.decide([SOURCE], ALLOWED, sla, prices, constants, billing=BASES[basis], margin=0.1 if margin else None)
+    d = decide([SOURCE], ALLOWED, sla, prices, constants, billing=BASES[basis], margin=0.1 if margin else None)
     agrees(out, d)
     stored = store.predictions(db, "grid_shuffle")
     assert len(stored) == (d.verdict == "test")
     if stored:
-        r = next(r for r in d.rows if r["workers"] == d.workers)
-        assert (
-            stored[0][5:8] == (r["point"], r["guarded"], r["cost_point"])
-            and stored[0][11] == d.analysis["baseline_cost"]
+        (made,), r = stored, next(r for r in d.rows if r["workers"] == d.workers)
+        assert (made.point_s, made.low_s, made.high_s, made.guarded_s) == (
+            r["point"],
+            r["low"],
+            r["high"],
+            r["guarded"],
         )
-        saved = json.loads(stored[0][12])
-        assert {
-            k: v
-            for k, v in saved.items()
-            if k not in ("prices", "constants", "price_fingerprint", "master", "cluster_overhead_s")
-        } == {
-            "estimate": "two-number",
-            "range": [r["low"], r["high"]],
-            "sla_s": sla,
-            "margin": d.analysis["margin"],
-            "billing": basis,
-        }
-        assert saved["price_fingerprint"] == cli._price_fingerprint(prices)
-        assert saved["master"] == BASES[basis].master
-        assert saved["cluster_overhead_s"] == BASES[basis].overhead_s
+        assert (made.cost, made.baseline_cost) == (r["cost_point"], d.analysis["baseline_cost"])
+        assert (made.sla_s, made.margin) == (sla, d.analysis["margin"])
+        assert made.terms == terms(BASES[basis], prices) and made.based_on == [SOURCE.app_id]
 
 
 def test_the_library_floor_reproduces_floor_txt():
-    """The chain floor from model.floor matches benchmarks/results/analytic/floor.txt: no grid run finished below its
+    """The chain floor from runtime.floor matches benchmarks/results/analytic/floor.txt: no grid run finished below its
     own floor, the per-job medians of floor / runtime, and the shuffle example's 29.0 s."""
     saved = (ROOT / "benchmarks/results/analytic/floor.txt").read_text()
-    runs = [p for p in GRID if p.job.startswith("grid_") and p.completeness >= model.MIN_COMPLETENESS]
+    runs = [p for p in GRID if p.job.startswith("grid_") and p.completeness >= MIN_COMPLETENESS]
     assert (
-        f"chain (driver + longest parent-linked chain)         own {sum(model.floor(p) > p.runtime_s for p in runs)}/81"
+        f"chain (driver + longest parent-linked chain)         own {sum(floor(p) > p.runtime_s for p in runs)}/81"
         in saved
     )
     for job in ("grid_narrow", "grid_shuffle", "grid_skewed"):
-        median = np.median([model.floor(p) / p.runtime_s for p in runs if p.job == job])
+        median = np.median([floor(p) / p.runtime_s for p in runs if p.job == job])
         assert re.search(rf"{job} .*chain {median:.2f} x T0", saved)
-    assert f"chain floor {model.floor(SOURCE):.1f} s" in saved
-    assert model.decide([SOURCE], ALLOWED, 85.0, prices, constants).analysis["floor_s"] == model.floor(SOURCE)
+    assert f"chain floor {floor(SOURCE):.1f} s" in saved
+    assert decide([SOURCE], ALLOWED, 85.0, prices, constants).analysis["floor_s"] == floor(SOURCE)
 
 
 @pytest.mark.parametrize(
@@ -339,7 +335,7 @@ def test_ingest_says_what_a_trial_verified(tmp_path, ingest):
     assert "2 trial predictions from tula recommend: 0 scored, 1 failed, 1 not yet checked" in out
     assert "  SLA compliance      0 of 1 checked trials met their SLA; 0 late, 1 failed" in out
     # the second, from the 4-worker run, is another count
-    assert [r[3] for r in store.predictions(db)] == ["failed", "open"]
+    assert [r.status for r in store.predictions(db)] == ["failed", "open"]
 
 
 def test_recommending_again_during_a_trial_changes_neither_its_decision_nor_its_score(tmp_path, ingest):
@@ -352,7 +348,7 @@ def test_recommending_again_during_a_trial_changes_neither_its_decision_nor_its_
     first = run(app, ["recommend", "grid_shuffle", "--config", str(config)]).output
     with db:  # made on Jan 1; the trial starts an hour later
         db.execute("UPDATE predictions SET created_at = '2026-01-01T00:00:00+00:00'")
-    (made,) = [r[0] for r in store.predictions(db)]
+    (made,) = [r.id for r in store.predictions(db)]
     assert masked(run(app, ["recommend", "grid_shuffle", "--config", str(config)]).output) == masked(first)
     assert run(app, ["recommend", "grid_shuffle", "--sla", "120", "--config", str(config)]).output.startswith(
         "test 2 workers"
@@ -372,7 +368,7 @@ def test_recommending_again_during_a_trial_changes_neither_its_decision_nor_its_
     assert f"checks no prediction: prediction {made} was checked by {TRIAL.app_id}, which started first" in out
     out = ingest(config, replace(TRIAL, app_id="before", started_at="2025-12-31T00:00:00+00:00"))
     assert f"checks no prediction: it started before prediction {made} was made, so it is history, not a trial" in out
-    assert [r[3] for r in store.predictions(db)] == ["scored", "open", "scored"]
+    assert [r.status for r in store.predictions(db)] == ["scored", "open", "scored"]
 
 
 def test_a_trial_priced_on_another_basis_claims_no_saving(tmp_path, ingest):
@@ -401,9 +397,7 @@ def test_explain_adds_the_mathematics_and_every_column(tmp_path):
     )
 
 
-WHAT_IFS = [["predict", "grid_shuffle", "--workers", n] for n in ("4", "2", "12", "1")] + [
-    ["predict", "grid_shuffle", "--machine", "n2-standard-8", "--workers", "3"],
-    ["predict", "grid_shuffle", "--partition-mb", "32"],
+EXPLORING = [
     ["recommend", "grid_shuffle", "--dry-run"],
     ["recommend", "grid_shuffle", "--dry-run", "--sla", "120"],
     ["recommend", "grid_shuffle", "--dry-run", "--margin", "10%", "--explain"],
@@ -413,49 +407,40 @@ WHAT_IFS = [["predict", "grid_shuffle", "--workers", n] for n in ("4", "2", "12"
 ]
 
 
-def test_what_ifs_leave_the_history_unchanged_and_the_pending_trial_is_scored(tmp_path, ingest):
-    """Exploration is read-only (step 6B). recommend records the 4-worker trial; then predict at the trial's count and
-    others, on another machine type and partition size, recommend --dry-run at other limits and margins, and accuracy
-    leave the history byte-identical, so they can neither replace, supersede nor take the score of the pending trial:
+def test_exploring_leaves_the_history_unchanged_and_the_pending_trial_is_scored(tmp_path, ingest):
+    """Exploration is read-only. recommend records the 4-worker trial; then recommend --dry-run at other limits and
+    margins, and accuracy, leave the history byte-identical, so they can neither replace, supersede nor take the score of the pending trial:
     the next 4-worker run scores the prediction recommend made. The read-only connection refuses any write."""
     db, config = history(tmp_path, extra="\n[jobs.grid_shuffle]\nsla_s = 85\n")
     assert "stored as prediction" in run(app, ["recommend", "grid_shuffle", "--config", str(config)]).output
     (pending,), digest = store.predictions(db), lambda: hashlib.sha256((tmp_path / "t.db").read_bytes()).hexdigest()
     before = digest()
-    for args in WHAT_IFS:
+    for args in EXPLORING:
         result = run(app, [*args, "--config", str(config)])
         assert result.exit_code == 0 and "stored as prediction" not in result.output, (args, result.output)
         assert digest() == before, args
-    assert store.predictions(db) == [pending] and pending[3] == "open"
+    assert store.predictions(db) == [pending] and pending.status == "open"
     with pytest.raises(sqlite3.OperationalError, match="readonly"):
         store.connect(tmp_path / "t.db", readonly=True).execute("DELETE FROM predictions")
     out = ingest(config, replace(TRIAL, started_at="2999-01-01T00:00:00+00:00"))
-    assert f"scored {pending[0]}: 4 workers, predicted 52.5–56.0 s, actual 54.1 s" in out
-    assert [r[3] for r in store.predictions(db)] == ["scored"]
+    assert f"scored {pending.id}: 4 workers, predicted 52.5–56.0 s, actual 54.1 s" in out
+    assert [r.status for r in store.predictions(db)] == ["scored"]
 
 
 @pytest.mark.parametrize("basis", BASES)
-def test_every_command_gives_a_worker_count_the_same_forecast(tmp_path, basis):
-    """Requirement 1 of step 6B: for each allowed count, predict --workers, recommend and recommend --dry-run print the
-    numbers of decide()'s row, the two-number estimate; recommend --dry-run prints recommend's report up to what it
-    records. Only a change of machine type or partition size reaches the stage estimator, labelled experimental."""
+def test_a_dry_run_prints_the_same_decision_as_recommend(tmp_path, basis):
+    """For each allowed count both print decide()'s row, the two-number estimate, and the dry run prints recommend's
+    report up to what recommend records."""
     _, config = history(tmp_path, basis)
-    d = model.decide([SOURCE], ALLOWED, 85.0, prices, constants, billing=BASES[basis])
+    d = decide([SOURCE], ALLOWED, 85.0, prices, constants, billing=BASES[basis])
     real, dry = (
         run(app, ["recommend", "grid_shuffle", "--sla", "85", "--config", str(config), *x]).output
         for x in ([], ["--dry-run"])
     )
     agrees(real, d), agrees(dry, d)
     assert dry.split("\ndry run   nothing stored.")[0] == real.split("\nverify\n")[0]
-    t, f4 = cli._clock(SOURCE.runtime_s)[0], "${:.4f}".format
     for r in d.rows:
-        out = run(app, ["predict", "grid_shuffle", "--workers", str(r["workers"]), "--config", str(config)]).output
-        assert cli.span(r["low"], r["high"], t, " to ") + f", point {t(r['point'])} (two-number estimate" in out
-        assert cli.span(r["cost_point"], r["cost"], f4, " to ") + " per run" in out
-        two = model.two_number(SOURCE, r["workers"])
-        assert (r["point"], r["low"], r["high"]) == (two.point, two.low, two.high)
-    out = run(app, ["predict", "grid_shuffle", "--machine", "n2-standard-8", "--config", str(config)]).output
-    assert "stage estimator, experimental" in out and "two-number" not in out
+        assert (r["point"], r["low"], r["high"]) == two_number(SOURCE, r["workers"])
 
 
 def test_ingest_exit_codes(tmp_path):
@@ -506,7 +491,6 @@ def test_commands_on_an_empty_or_missing_history(tmp_path):
     for args in (
         ["accuracy"],
         ["accuracy", "grid_shuffle"],
-        ["predict", "grid_shuffle", "--workers", "4"],
         ["recommend", "grid_shuffle", "--dry-run"],
     ):
         result = run(app, [*args, "--db", missing, "--config", str(tmp_path / "none.toml")])
@@ -522,32 +506,13 @@ def test_commands_on_an_empty_or_missing_history(tmp_path):
 
 def test_accuracy_keeps_forecast_coverage_sla_and_saving_apart(tmp_path, ingest):
     """The worker-count analysis §10's trial, scored: the four measures each over their own trials, and none called a
-    p95. A what-if that tula predict stored before 0.1 is listed with its point and empirical bound and left out of all
-    four. Priced on another basis, the trial claims no saving."""
-    db, config = history(tmp_path, extra="\n[jobs.grid_shuffle]\nsla_s = 85\n")
-    # an old what-if
-    store.add_prediction(
-        db,
-        "grid_shuffle",
-        "predict",
-        replace(SOURCE.config, workers=2),
-        [SOURCE.app_id],
-        SOURCE.input_bytes,
-        80.2,
-        102.9,
-        0.0157,
-        0.0206,
-        {"estimate": "stage"},
-    )
+    p95. Priced on another basis, the trial claims no saving."""
+    _, config = history(tmp_path, extra="\n[jobs.grid_shuffle]\nsla_s = 85\n")
     run(app, ["recommend", "grid_shuffle", "--config", str(config)])
     ingest(config, replace(TRIAL, started_at="2999-01-01T00:00:00+00:00"))
     out = run(app, ["accuracy", "--config", str(config)]).output
-    assert re.search(r"\n  open [0-9a-f]{8}: 2 workers, what-if point 80.2 s, empirical upper 102.9 s: no run has", out)
-    assert (
-        "1 trial prediction from tula recommend: 1 scored, 0 failed, 0 not yet checked; 1 what-if stored by tula "
-        "predict before 0.1, listed and left out" in out
-    )
-    mape = abs(model.two_number(SOURCE, 4).point - TRIAL.runtime_s) / TRIAL.runtime_s
+    assert "1 trial prediction from tula recommend: 1 scored, 0 failed, 0 not yet checked" in out.splitlines()
+    mape = abs(two_number(SOURCE, 4).point - TRIAL.runtime_s) / TRIAL.runtime_s
     for line in (
         (
             f"  forecast accuracy   MAPE {mape:.1%} against the point estimate over 1 scored trial with conditions "
@@ -578,36 +543,25 @@ def test_accuracy_keeps_forecast_coverage_sla_and_saving_apart(tmp_path, ingest)
     )
 
 
-def test_a_trial_predicted_before_its_basis_was_recorded_claims_no_saving(tmp_path, ingest):
-    """A history from before step 6 holds trial predictions with no billing basis or price file recorded: their
-    baseline may be on another basis, so neither ingest nor accuracy subtracts a trial's cost from it."""
+@pytest.mark.parametrize(
+    "term, value, words",
+    [
+        ("billing", "window+min", "window+min"),
+        ("prices", "another file", "another file"),
+        ("price_fingerprint", "0", "different price values"),
+        ("master", "n2-standard-8", "a different master type"),
+        ("cluster_overhead_s", 9.0, "a different cluster overhead"),
+    ],
+)
+def test_each_term_that_differs_from_todays_withholds_the_saving(tmp_path, ingest, term, value, words):
     db, config = history(tmp_path)
-    store.add_prediction(
-        db,
-        "grid_shuffle",
-        "recommend",
-        replace(SOURCE.config, workers=5),
-        [SOURCE.app_id],
-        SOURCE.input_bytes,
-        48.1,
-        63.5,
-        0.0188,
-        0.0206,
-        {},
-    )
-    out = ingest(
-        config,
-        replace(TRIAL, app_id="five", config=replace(TRIAL.config, workers=5), started_at="2999-01-01T00:00:00+00:00"),
-    )
-    assert "not compared with before: the prediction was made on unrecorded billing and unrecorded prices" in out
+    five = replace(SOURCE.config, workers=5)
+    made_on = replace(terms(BASES["window"], prices), **{term: value})
+    store.add_prediction(db, prediction(five, job=SOURCE.job, based_on=[SOURCE.app_id], terms=made_on))
+    out = ingest(config, replace(TRIAL, app_id="five", config=five, started_at="2999-01-01T00:00:00+00:00"))
+    assert f"not compared with before: the prediction was made on {words} ·" in out
     out = run(app, ["accuracy", "--config", str(config)]).output
-    assert (
-        "  realized saving     none yet: no scored trial with conditions held, on the prices and basis it was "
-        "predicted on; 1 not compared: predicted on other or unrecorded prices or billing" in out
-    )
-    assert (
-        "  SLA compliance      none yet: no checked trial with an SLA" in out and "1 of 1 ran within the guarded" in out
-    )
+    assert "predicted on; 1 not compared: predicted on other prices or billing" in out
 
 
 def test_same_label_changed_price_values_suppresses_saving(tmp_path, monkeypatch, ingest):
@@ -628,7 +582,7 @@ def test_same_label_changed_price_values_suppresses_saving(tmp_path, monkeypatch
         ),
     )
     out = ingest(config, replace(TRIAL, started_at="2999-01-01T00:00:00+00:00"))
-    assert "different or unrecorded price values" in out and "verified saving" not in out
+    assert "different price values" in out and "verified saving" not in out
 
 
 def test_invalid_worker_configuration_is_actionable(tmp_path):
@@ -645,5 +599,111 @@ def test_zero_quota_is_rejected_before_deciding(tmp_path):
 
 
 def test_zero_allowed_count_is_rejected_by_platform_minimum():
-    d = model.decide([SOURCE], [0, 4], 85, prices, constants)
+    d = decide([SOURCE], [0, 4], 85, prices, constants)
     assert next(r for r in d.rows if r["workers"] == 0)["reason"].startswith("platform minimum")
+
+
+def test_cli_version_matches_package_metadata():
+    result = CliRunner().invoke(app, ["--version"])
+    assert result.exit_code == 0 and result.output.strip() == version("tula")
+
+
+def test_only_a_count_to_test_is_stored(tmp_path):
+    db, run = str(tmp_path / "tula.db"), CliRunner().invoke
+    run(app, ["ingest", str(LOGS / "spark35"), "--db", db, "--instance-type", "n2-standard-4"])
+    out = run(app, ["recommend", "fixture_narrow", "--sla", "60", "--db", db]).output  # a 1-worker local run
+    assert "keep: no allowed count is below the current one" in out and "level B: the range end" in out  # no gate
+    assert (
+        store.predictions(store.connect(db)) == []
+        and "no trial predictions yet" in run(app, ["accuracy", "--db", db]).output
+    )
+
+
+def test_recommend_without_an_sla_is_an_estimate_without_a_trial(tmp_path):
+    """Supersedes 'insufficient evidence' without an SLA (the worker-count analysis §9.4): the cheapest count, and no
+    trial."""
+    db, run = str(tmp_path / "tula.db"), CliRunner().invoke
+    run(app, ["ingest", str(LOGS / "spark35"), "--db", db, "--instance-type", "n2-standard-4"])
+    out = run(app, ["recommend", "fixture_narrow", "--db", db]).output
+    assert "estimate only: no runtime limit (SLA)" in out and store.predictions(store.connect(db)) == []
+
+
+def test_settings_file_sets_the_sla(tmp_path):
+    assert Settings.load(tmp_path / "missing.toml") == Settings()
+    config, db = tmp_path / "tula.toml", tmp_path / "t.db"
+    config.write_text(f'db = "{db}"\nworkers = [2, 4]\n\n[jobs.fixture_narrow]\nsla_s = 60\n')
+    run = CliRunner().invoke
+    run(app, ["ingest", str(LOGS / "spark35"), "--config", str(config), "--instance-type", "n2-standard-4"])
+    assert (
+        "keep: no allowed count is below" in run(app, ["recommend", "fixture_narrow", "--config", str(config)]).output
+    )
+    config.write_text('dbb = "typo.db"\n')
+    assert run(app, ["accuracy", "--config", str(config)]).exit_code != 0  # unknown keys are errors, not ignored
+    config.write_text("partition_mb = [64]\n")  # the multi-config search's settings are gone, so they are errors too
+    assert run(app, ["accuracy", "--config", str(config)]).exit_code != 0
+
+
+def grid_history(tmp_path, sla):
+    """A history with the shuffle job's 6-worker, 64 MB grid runs, and a tula.toml allowing 2, 4 and 6 workers."""
+    db, config = store.connect(tmp_path / "t.db"), tmp_path / "tula.toml"
+    src = [
+        r for r in grid() if r.job == "grid_shuffle" and r.config.workers == 6 and r.config.input_split_bytes == 64 * MB
+    ]
+    for r in src:
+        store.add_run(db, r)
+    config.write_text(f'db = "{tmp_path / "t.db"}"\nworkers = [2, 4, 6]\n\n[jobs.grid_shuffle]\nsla_s = {sla}\n')
+    library = decide(
+        basis_runs(store.runs(db), "grid_shuffle"),
+        [2, 4, 6],
+        sla,
+        prices,
+        data("constants"),
+        instances,
+    )
+    return db, CliRunner().invoke(app, ["recommend", "grid_shuffle", "--config", str(config)]).output, library
+
+
+def test_the_cli_shows_and_stores_the_library_decision_from_the_first_runs(tmp_path):
+    """Supersedes the CLI's 'insufficient evidence' without 19 own scores (the worker-count analysis §9.4): from the
+    source runs alone it shows the library's decision, row by row, and stores the count to test with its point estimate
+    as p50 and its guarded runtime as the upper value. Supersedes the check of the table's pre-step-6 layout: the
+    report's rows are read back and compared with the library's (test_cli.agrees)."""
+    db, out, d = grid_history(tmp_path, 100)
+    assert (d.verdict, d.workers) == ("test", 4)
+    agrees(out, d)
+    (stored,) = store.predictions(db)
+    row, src = next(r for r in d.rows if r["workers"] == 4), basis_runs(store.runs(db), "grid_shuffle")
+    # only the count changes
+    assert stored.config == replace(src[0].config, workers=4)
+    assert (stored.point_s, stored.guarded_s) == (row["point"], row["guarded"])
+
+
+@pytest.mark.parametrize("sla, verdict", [(40, "no supported downsizing decision"), (70, "keep"), (85, "test")])
+def test_the_cli_the_library_and_evaluate_decide_alike(tmp_path, sla, verdict):
+    """Supersedes the check that 19 scores at the bundled bound made the CLI decide as evaluate() did: with the same
+    forecast the CLI, the library and benchmark decision check's evaluate() make the same decision, with no scores at
+    all."""
+    db, out, d = grid_history(tmp_path, sla)
+    src = basis_runs(store.runs(db), "grid_shuffle")
+    gate2 = evaluate(
+        grid(), "grid_shuffle", src[0].config, sla, data("constants"), prices, instances, estimator="two-number"
+    )["decision"]
+    assert gate2 == d and d.verdict == verdict
+    assert f"{d.verdict}{f' {d.workers} workers' if d.verdict == 'test' else ''}: {d.why}" in out
+
+
+def test_accuracy_never_calls_a_guarded_runtime_a_p95(tmp_path):
+    """Supersedes the 'upper/guarded' column: accuracy names a trial's guarded runtime as such, never a p95, and its
+    coverage line says it is not a calibrated one."""
+    _, out, d = grid_history(tmp_path, 100)
+    assert "  guarded runtime is not a calibrated p95" in out.splitlines()  # the evidence, one part per line
+    result = CliRunner().invoke(app, ["accuracy", "--config", str(tmp_path / "tula.toml")])
+    (line,) = [x for x in result.output.splitlines() if x.startswith("  open ")]
+    guarded = next(r["guarded"] for r in d.rows if r["workers"] == d.workers)
+    assert (
+        result.exit_code == 0
+        and f"guarded {guarded:.1f} s against the SLA 100.0 s" in line
+        and "p95" not in line
+        and "p50" not in line
+    )
+    assert "  guarded coverage    none yet" in result.output

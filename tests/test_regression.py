@@ -7,7 +7,7 @@ from pathlib import Path
 import msgspec
 import pytest
 
-from tula import model
+from tula.evaluation import backtest
 from tula.schema import WorkloadProfile
 
 GRID = Path(__file__).parents[1] / "benchmarks/results/local-grid-m5.json"
@@ -31,7 +31,7 @@ LIMITS = {  # mean absolute percentage error on Dec 18, 2026, plus one point
 def errors():
     runs = msgspec.json.decode(GRID.read_bytes(), type=list[WorkloadProfile])
     out = collections.defaultdict(list)
-    for job, change, _, _, predicted, actual in model.backtest(runs):
+    for job, change, _, _, predicted, actual in backtest(runs):
         out[job, change].append(abs(predicted - actual) / actual * 100)
     return {k: sum(v) / len(v) for k, v in out.items()}
 

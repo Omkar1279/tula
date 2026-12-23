@@ -12,7 +12,7 @@ Before keeping a line, ask three questions:
 
 ## Python in this repository
 
-- **Records.** Use `msgspec.Struct` for stored documents and `NamedTuple` for small immutable results. Use plain functions for behaviour. Add a class only for a plugin.
+- **Records.** Use `msgspec.Struct` for stored documents and `NamedTuple` for small immutable results. Use plain functions for behaviour. Otherwise add a class only for a plugin, or for state that builds up over many events, as `_Log` does in `spark.py`.
 - **Control flow.**
   - Prefer an early return to nesting.
   - Use a chained conditional expression only for a priority list of short values, like the workload class in `WorkloadProfile.shape()`. Otherwise use `if`/`elif`.
@@ -31,7 +31,7 @@ Before keeping a line, ask three questions:
 - **Tests.**
   - Name each test as a sentence about one behaviour, with a docstring for the scenario.
   - Assert exact values where they are known.
-  - A helper used by three or more tests lives in the test module that owns its data, and other test modules import it from there.
+  - Test a module in the file named after it. Data or a helper that two test modules need lives in `tests/samples.py`.
 - **Speed.** A change made for speed follows [the optimizer's checklist](../roles/optimizer.md).
 
 ## Ruff

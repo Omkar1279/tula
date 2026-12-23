@@ -14,7 +14,7 @@ tula = "tula.cli:app"
 spark = "tula.spark:SparkCollector"
 
 [project.entry-points."tula.prices"]
-toml = "tula.model:TomlPrices"
+toml = "tula.cost:TomlPrices"
 
 [project.entry-points."tula.adapters"]
 spark = "tula.spark:SparkAdapter"
@@ -37,4 +37,4 @@ line-length = 120
 "{tests,benchmarks}/**" = ["B023"]  # lambdas built and called within one loop iteration
 
 [tool.ruff.lint.flake8-bugbear]
-extend-immutable-calls = ["tula.model.Billing"]  # a NamedTuple, so safe as a default
+extend-immutable-calls = ["tula.cost.Billing"]  # a NamedTuple, so safe as a default

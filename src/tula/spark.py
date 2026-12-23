@@ -7,6 +7,7 @@ can run to megabytes, are skipped by their first bytes without being decoded: Sp
 import io
 import re
 from array import array
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import get_args
@@ -15,7 +16,7 @@ import msgspec
 import numpy as np
 import zstandard
 
-from .schema import SKEW_FACTOR, Config, Stage, WorkloadProfile
+from .schema import DEFAULTS, MIN_OVERHEAD, SKEW_FACTOR, Config, Stage, WorkloadProfile
 
 
 class _S(msgspec.Struct, rename=lambda name: name.replace("_", " ")):
@@ -164,18 +165,6 @@ _SUMS = (
     "spill_disk_bytes",
 )
 _WIDTH = len(_SUMS) + 4  # run time, the sums, peak memory, then launch time and executor
-
-
-# Spark's defaults for the settings Tula reads, used when a run's log doesn't set them (the log records only what was
-# set), and two fixed sizes in Spark's memory manager that aren't settings.
-DEFAULTS = {
-    "shuffle_partitions": 200,
-    "open_cost_bytes": 4 * 2**20,
-    "min_partition_bytes": 2**20,
-    "memory_fraction": 0.6,
-    "overhead_factor": 0.1,
-}
-RESERVED_MEMORY, MIN_OVERHEAD = 300 * 2**20, 384 * 2**20  # per executor heap; minimum memory overhead
 MIN_BYTES_PER_RECORD = 0.1  # fewer input bytes per record read than this: the input metrics are under-reported
 
 
@@ -221,108 +210,154 @@ def _lines(files):
                 yield from f
 
 
+@dataclass(slots=True)
+class _Log:
+    """What one application's event log says, added up event by event."""
+
+    version: str = ""
+    app: AppStart | None = None
+    end: int | None = None
+    props: dict[str, str] = field(default_factory=dict)
+    executors: dict[str, ExecutorInfo] = field(default_factory=dict)
+    running: set[str] = field(default_factory=set)
+    peak: int = 0  # the most executors running at once
+    open_stages: dict[tuple, StageInfo] = field(default_factory=dict)  # submitted, not completed
+    rows: dict[tuple, array] = field(default_factory=dict)  # task rows of each stage that hasn't completed
+    executor_index: dict[str, int] = field(default_factory=dict)  # in the order of their first task
+    stages: list[Stage] = field(default_factory=list)
+    intervals: list[tuple[int, int]] = field(default_factory=list)  # each completed stage's start and end
+    stage_failures: list[str] = field(default_factory=list)
+    records: int = 0  # input records read
+    failed_jobs: int = 0
+    bad_times: int = 0  # ends before their start
+    undecodable: int = 0
+    lost_tasks: int = 0  # undecodable task ends
+
+    def add(self, ev) -> None:
+        match ev:
+            case TaskEnd():
+                if ev.Task_End_Reason.Reason == "Success" and ev.Task_Metrics:
+                    self._add_task(ev, ev.Task_Info, ev.Task_Metrics)
+            case StageSubmitted():
+                self.open_stages[_key(ev.Stage_Info)] = ev.Stage_Info
+            case StageCompleted():
+                self._complete(ev.Stage_Info)
+            case JobEnd():
+                self.failed_jobs += ev.Job_Result.Result != "JobSucceeded"
+            case ExecutorAdded():  # dynamic allocation adds and removes executors: keep the most running at once
+                self.executors[ev.Executor_ID] = ev.Executor_Info
+                self.running.add(ev.Executor_ID)
+                self.peak = max(self.peak, len(self.running - {"driver"}))
+            case ExecutorRemoved():
+                self.running.discard(ev.Executor_ID)
+            case Environment():
+                self.props = ev.Spark_Properties
+            case AppStart():
+                self.app = ev
+            case AppEnd():
+                self.end = ev.Timestamp
+            case LogStart():
+                self.version = ev.Spark_Version
+
+    def _add_task(self, ev: TaskEnd, task: TaskInfo, metrics: Metrics) -> None:
+        self.bad_times += task.Finish_Time < task.Launch_Time
+        self.records += metrics.Input_Metrics.Records_Read
+        executor = self.executor_index.setdefault(task.Executor_ID, len(self.executor_index))
+        rows = self.rows.setdefault((ev.Stage_ID, ev.Stage_Attempt_ID), array("d"))
+        rows.extend(_row(metrics) + (task.Launch_Time, executor))
+
+    def _complete(self, si: StageInfo) -> None:
+        self.open_stages.pop(_key(si), None)
+        cores = [self.executors[e].Total_Cores if e in self.executors else 1 for e in self.executor_index]
+        stage = _stage(si, self.rows.pop(_key(si), array("d")), cores)
+        self.stages.append(stage)
+        self.intervals.append((si.Submission_Time, si.Completion_Time))
+        self.bad_times += si.Completion_Time < si.Submission_Time
+        if si.Failure_Reason:
+            self.stage_failures.append(f"stage {stage.id} failed: {si.Failure_Reason.splitlines()[0][:120]}")
+
+    def task_counts(self) -> tuple[int, int]:
+        """Tasks planned and done, those of stages that never completed included and those of failed attempts not."""
+        finished = [s for s in self.stages if not s.failed]
+        planned = sum(s.tasks for s in finished) + sum(si.Number_of_Tasks for si in self.open_stages.values())
+        done = sum(min(s.tasks_done, s.tasks) for s in finished)
+        return planned, done + sum(len(self.rows.get(k, ())) // _WIDTH for k in self.open_stages)
+
+
+_key = lambda si: (si.Stage_ID, si.Stage_Attempt_ID)
+
+
+def _read(files: list[Path]) -> _Log:
+    """Add up a log's wanted events; the other lines, SQL text and plans among them, are never decoded."""
+    log = _Log()
+    for line in _lines(files):
+        if line.startswith(_WANTED):
+            try:
+                log.add(_decode(line))
+            except msgspec.DecodeError:
+                log.undecodable += 1
+                log.lost_tasks += line.startswith(_TASK_END)
+        elif line.startswith(_DATABRICKS):
+            raise ValueError("a Databricks log, which Tula doesn't support yet: it never says how the run ended")
+    return log
+
+
 def collect(files: list[Path], instance_type: str | None = None) -> WorkloadProfile:
     """Read one application's event log, given as its files in order, into a WorkloadProfile."""
-    version, app, end, props, executors, running = "", None, None, {}, {}, set()
-    open_stages, buffers, stages, intervals, problems, ids = {}, {}, [], [], [], {}
-    bad_times = undecodable = records = peak = failed_jobs = lost_tasks = 0
-    for line in _lines(files):
-        if not line.startswith(_WANTED):
-            if line.startswith(_DATABRICKS):
-                raise ValueError("a Databricks log, which Tula doesn't support yet: it never says how the run ended")
-            continue
-        try:
-            ev = _decode(line)
-        except msgspec.DecodeError:
-            undecodable += 1
-            lost_tasks += line.startswith(_TASK_END)
-            continue
-        match ev:
-            case TaskEnd() if ev.Task_End_Reason.Reason == "Success" and ev.Task_Metrics:
-                i = ev.Task_Info
-                bad_times += i.Finish_Time < i.Launch_Time
-                records += ev.Task_Metrics.Input_Metrics.Records_Read
-                row = _row(ev.Task_Metrics) + (i.Launch_Time, ids.setdefault(i.Executor_ID, len(ids)))
-                buffers.setdefault((ev.Stage_ID, ev.Stage_Attempt_ID), array("d")).extend(row)
-            case StageSubmitted():
-                open_stages[ev.Stage_Info.Stage_ID, ev.Stage_Info.Stage_Attempt_ID] = ev.Stage_Info
-            case StageCompleted():
-                si = ev.Stage_Info
-                open_stages.pop((si.Stage_ID, si.Stage_Attempt_ID), None)
-                cores = [executors[e].Total_Cores if e in executors else 1 for e in ids]  # by executor index
-                stages.append(_stage(si, buffers.pop((si.Stage_ID, si.Stage_Attempt_ID), array("d")), cores))
-                intervals.append((si.Submission_Time, si.Completion_Time))
-                bad_times += si.Completion_Time < si.Submission_Time
-                if si.Failure_Reason:
-                    problems.append(f"stage {stages[-1].id} failed: {si.Failure_Reason.splitlines()[0][:120]}")
-            case JobEnd():
-                failed_jobs += ev.Job_Result.Result != "JobSucceeded"
-            case ExecutorAdded():  # dynamic allocation adds and removes executors: keep the most running at once
-                executors[ev.Executor_ID] = ev.Executor_Info
-                running.add(ev.Executor_ID)
-                peak = max(peak, len(running - {"driver"}))
-            case ExecutorRemoved():
-                running.discard(ev.Executor_ID)
-            case Environment():
-                props = ev.Spark_Properties
-            case AppStart():
-                app = ev
-            case AppEnd():
-                end = ev.Timestamp
-            case LogStart():
-                version = ev.Spark_Version
+    log = _read(files)
+    app, end, stages = log.app, log.end, log.stages
     if app is None:
         raise ValueError("not a Spark event log: no application-start event")
+    planned, done = log.task_counts()
+    if end and log.lost_tasks and planned and not done:  # a log cut in its first task is a crash, not an old version
+        raise ValueError(
+            f"no task event could be read: Spark {log.version or '(version not logged)'} writes them without a metric "
+            "Tula needs. Tula supports logs from Spark 3.5 and 4"
+        )
 
     stages.sort(key=lambda s: [int(x) for x in s.id.split(".")])  # completion order varies between runs
     input_bytes = sum(s.input_bytes for s in stages)
-    planned = sum(s.tasks for s in stages if not s.failed) + sum(si.Number_of_Tasks for si in open_stages.values())
-    done = sum(min(s.tasks_done, s.tasks) for s in stages if not s.failed)
-    done += sum(len(buffers.get(k, ())) // _WIDTH for k in open_stages)  # tasks of stages that never completed
-    if end and lost_tasks and planned and not done:  # a log cut in its first task is a crash, not an old version
-        raise ValueError(
-            f"no task event could be read: Spark {version or '(version not logged)'} writes them without a metric Tula "
-            "needs. Tula supports logs from Spark 3.5 and 4"
-        )
-    under_reported = records and 0 < input_bytes / records < MIN_BYTES_PER_RECORD
-    for failed, message in [
-        (end is None, "no application-end event: the application crashed or the log was cut short"),
-        (
-            failed_jobs,
-            f"{failed_jobs} Spark job(s) failed: the application aborted, or went on without their results",
-        ),
-        (open_stages, f"{len(open_stages)} stage(s) never completed"),
-        (done < planned, f"{planned - done} of {planned} tasks missing: events dropped from the listener queue?"),
-        (bad_times, f"{bad_times} task or stage end time(s) before the start time"),
-        (undecodable, f"{undecodable} event(s) could not be decoded"),
-        (
-            under_reported,
-            (
-                f"input bytes look under-reported ({input_bytes / max(records, 1):.2f} bytes per record read): "
-                "shuffle ratio, workload class and work per GB are unreliable"
-            ),
-        ),
-    ]:
-        if failed:
-            problems.append(message)
-
-    last = end or max((b for _, b in intervals), default=app.Timestamp)
+    last = end or max((b for _, b in log.intervals), default=app.Timestamp)
     return WorkloadProfile(
         job=app.App_Name,
         # A restarted driver keeps its application id. Name later attempts as Spark names their logs.
         app_id=app.App_ID if app.App_Attempt_ID == "1" else f"{app.App_ID}_{app.App_Attempt_ID}",
-        engine_version=version,
+        engine_version=log.version,
         started_at=datetime.fromtimestamp(app.Timestamp / 1e3, UTC).isoformat(timespec="seconds"),
         runtime_s=(last - app.Timestamp) / 1e3,
         # An aborted application still logs its end, and a short runtime that would pass for a fast one.
-        completeness=(done / planned if planned else 1.0) if end and not failed_jobs else 0.0,
-        uncovered_s=_uncovered(app.Timestamp, last, intervals),
-        problems=problems,
-        config=_config(props, executors, peak, instance_type),
+        completeness=(done / planned if planned else 1.0) if end and not log.failed_jobs else 0.0,
+        uncovered_s=_uncovered(app.Timestamp, last, log.intervals),
+        problems=log.stage_failures + _problems(log, planned, done, input_bytes),
+        config=_config(log.props, log.executors, log.peak, instance_type),
         input_bytes=input_bytes,
         stages=stages,
-        extensions={"spark": _kept_settings(props)},
+        extensions={"spark": _kept_settings(log.props)},
     )
+
+
+def _problems(log: _Log, planned: int, done: int, input_bytes: float) -> list[str]:
+    """What makes the log incomplete or its numbers doubtful."""
+    per_record = input_bytes / max(log.records, 1)
+    checks = [
+        (log.end is None, "no application-end event: the application crashed or the log was cut short"),
+        (
+            log.failed_jobs,
+            f"{log.failed_jobs} Spark job(s) failed: the application aborted, or went on without their results",
+        ),
+        (log.open_stages, f"{len(log.open_stages)} stage(s) never completed"),
+        (done < planned, f"{planned - done} of {planned} tasks missing: events dropped from the listener queue?"),
+        (log.bad_times, f"{log.bad_times} task or stage end time(s) before the start time"),
+        (log.undecodable, f"{log.undecodable} event(s) could not be decoded"),
+        (
+            log.records and 0 < per_record < MIN_BYTES_PER_RECORD,
+            (
+                f"input bytes look under-reported ({per_record:.2f} bytes per record read): shuffle ratio, workload "
+                "class and work per GB are unreliable"
+            ),
+        ),
+    ]
+    return [message for failed, message in checks if failed]
 
 
 def _kept_settings(props: dict[str, str]) -> dict:
@@ -461,13 +496,6 @@ class SparkCollector:
 
 
 class SparkAdapter:
-    """First-party engine adapter: Spark's settings, and the runtime model with Spark's task-count rules."""
+    """First-party engine adapter: a Config as Spark settings."""
 
-    engine = "spark"
     settings = staticmethod(settings)
-
-    @staticmethod
-    def runtime(profile, new, delta_wave, move):
-        from .model import runtime
-
-        return runtime(profile, new, delta_wave, move)

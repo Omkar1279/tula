@@ -1,9 +1,28 @@
 """Tula's documents: a Run's body is a WorkloadProfile, and Config is the value runs and predictions share."""
 
 import hashlib
+import tomllib
+import uuid
+from importlib.resources import files
 from pathlib import Path
 
 import msgspec
+
+# Spark's defaults for the settings Tula reads, used when a run's log doesn't set them (the log records only what was
+# set), and two fixed sizes in Spark's memory manager that aren't settings.
+DEFAULTS = {
+    "shuffle_partitions": 200,
+    "open_cost_bytes": 4 * 2**20,
+    "min_partition_bytes": 2**20,
+    "memory_fraction": 0.6,
+    "overhead_factor": 0.1,
+}
+RESERVED_MEMORY, MIN_OVERHEAD = 300 * 2**20, 384 * 2**20  # per executor heap; minimum memory overhead
+
+
+def data(name: str) -> dict:
+    """A bundled data file (prices or fitted constants), each recording its source and date."""
+    return tomllib.loads(files("tula").joinpath(f"data/{name}.toml").read_text())
 
 
 class Config(msgspec.Struct, frozen=True, kw_only=True):
@@ -122,3 +141,60 @@ class Settings(msgspec.Struct, kw_only=True, forbid_unknown_fields=True):
     @classmethod
     def load(cls, path) -> "Settings":
         return msgspec.toml.decode(Path(path).read_bytes(), type=cls) if Path(path).exists() else cls()
+
+
+class Terms(msgspec.Struct, frozen=True, kw_only=True):
+    """What a cost was priced on. A trial's saving is claimed only on the terms its prediction was made on."""
+
+    billing: str
+    prices: str  # the price file's source
+    price_fingerprint: str  # of its values, which can change under one source
+    master: str | None
+    cluster_overhead_s: float | None
+
+
+class Prediction(msgspec.Struct, kw_only=True, omit_defaults=True):
+    """The forecast for one trial, never changed once made, and what became of it, which the history fills in."""
+
+    id: str = msgspec.field(default_factory=lambda: uuid.uuid4().hex[:8])
+    job: str
+    config: Config  # the current one with the worker count to test
+    based_on: list[str]  # app ids of the basis runs
+    point_s: float  # the point estimate
+    low_s: float  # the range
+    high_s: float
+    guarded_s: float  # the range end with the margin, checked against the SLA: not a calibrated p95
+    sla_s: float
+    margin: float
+    cost: float  # at the point estimate
+    baseline_cost: float
+    terms: Terms
+    constants: str  # the source of the fitted constants
+    tula_version: str
+
+    status: str = "open"  # or 'scored', 'failed' (its trial is incomplete) or 'superseded' (by a newer one, unchecked)
+    checked_by: str | None = None  # app id of its trial
+    actual_s: float | None = None
+    changes: list[str] = []  # what else changed between the basis and the trial, or a failed trial's problems
+
+    @property
+    def held(self) -> bool:
+        """Scored by a run with nothing else changed."""
+        return self.status == "scored" and not self.changes
+
+    @property
+    def in_range(self) -> bool:
+        return self.low_s <= self.actual_s <= self.high_s
+
+    @property
+    def covered(self) -> bool:
+        return self.actual_s <= self.guarded_s
+
+    @property
+    def met_sla(self) -> bool:
+        return self.actual_s <= self.sla_s
+
+    @property
+    def error(self) -> float:
+        """The point estimate's absolute error, as a share of the actual runtime."""
+        return abs(self.point_s - self.actual_s) / self.actual_s

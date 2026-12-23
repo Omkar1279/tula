@@ -100,7 +100,7 @@ Dynamic allocation is unsupported. Skew, changed inputs or partitions, memory or
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for development setup, tests, and sanitized feedback. Report security issues privately as described in [SECURITY.md](SECURITY.md).
+Start with [how the code is organized](docs/architecture.md). See [CONTRIBUTING.md](CONTRIBUTING.md) for development setup, tests, and sanitized feedback. Report security issues privately as described in [SECURITY.md](SECURITY.md).
 
 ## License
 

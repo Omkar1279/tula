@@ -6,13 +6,13 @@ from pathlib import Path
 import pytest
 
 from tula import plugins, testing
-from test_spark import LOGS
+from samples import LOGS, p
 
 EXAMPLE = Path(__file__).parents[1] / "examples/plugin-template/tula_example_prices.py"
 
 
 def test_first_party_plugins_load_through_entry_points():
-    assert plugins.load("adapters", "spark").engine == "spark"
+    assert "spark.executor.instances=" in plugins.load("adapters", "spark").settings(p.config)
     testing.check_price_provider(plugins.load("prices", "toml"), "gcp-us-central1")
     testing.check_collector(
         plugins.load("collectors", "spark"), LOGS / "spark35", {"fixture_narrow", "fixture_shuffle", "fixture_skewed"}
