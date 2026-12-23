@@ -15,7 +15,8 @@ import msgspec
 import numpy as np
 import zstandard
 
-from .schema import SKEW_FACTOR, Config, Stage, WorkloadProfile
+from .schema import DEFAULTS, MIN_OVERHEAD, SKEW_FACTOR, Config, Stage, WorkloadProfile
+from .stage import runtime
 
 
 class _S(msgspec.Struct, rename=lambda name: name.replace("_", " ")):
@@ -164,18 +165,6 @@ _SUMS = (
     "spill_disk_bytes",
 )
 _WIDTH = len(_SUMS) + 4  # run time, the sums, peak memory, then launch time and executor
-
-
-# Spark's defaults for the settings Tula reads, used when a run's log doesn't set them (the log records only what was
-# set), and two fixed sizes in Spark's memory manager that aren't settings.
-DEFAULTS = {
-    "shuffle_partitions": 200,
-    "open_cost_bytes": 4 * 2**20,
-    "min_partition_bytes": 2**20,
-    "memory_fraction": 0.6,
-    "overhead_factor": 0.1,
-}
-RESERVED_MEMORY, MIN_OVERHEAD = 300 * 2**20, 384 * 2**20  # per executor heap; minimum memory overhead
 MIN_BYTES_PER_RECORD = 0.1  # fewer input bytes per record read than this: the input metrics are under-reported
 
 
@@ -466,8 +455,4 @@ class SparkAdapter:
     engine = "spark"
     settings = staticmethod(settings)
 
-    @staticmethod
-    def runtime(profile, new, delta_wave, move):
-        from .model import runtime
-
-        return runtime(profile, new, delta_wave, move)
+    runtime = staticmethod(runtime)

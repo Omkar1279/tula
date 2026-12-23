@@ -2,10 +2,28 @@
 
 import hashlib
 import json
+import tomllib
+from importlib.resources import files
 from pathlib import Path
 from typing import NamedTuple
 
 import msgspec
+
+# Spark's defaults for the settings Tula reads, used when a run's log doesn't set them (the log records only what was
+# set), and two fixed sizes in Spark's memory manager that aren't settings.
+DEFAULTS = {
+    "shuffle_partitions": 200,
+    "open_cost_bytes": 4 * 2**20,
+    "min_partition_bytes": 2**20,
+    "memory_fraction": 0.6,
+    "overhead_factor": 0.1,
+}
+RESERVED_MEMORY, MIN_OVERHEAD = 300 * 2**20, 384 * 2**20  # per executor heap; minimum memory overhead
+
+
+def data(name: str) -> dict:
+    """A bundled data file (prices or fitted constants), each recording its source and date."""
+    return tomllib.loads(files("tula").joinpath(f"data/{name}.toml").read_text())
 
 
 class Config(msgspec.Struct, frozen=True, kw_only=True):

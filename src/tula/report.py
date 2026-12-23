@@ -1,13 +1,15 @@
 """The wording of every report: the messages grouped by kind, then the parts of each command's report, each a
-function that returns its text. Every runtime, cost and decision comes from model; the commands in cli.py choose what to
-print."""
+function that returns its text. Every runtime, cost and decision is computed elsewhere; the commands in cli.py choose
+what to print."""
 
 import hashlib
 import json
 import statistics
 from typing import NamedTuple
 
-from . import model
+from .cost import Billing, billed_terms, cost, current_cost, rate
+from .decision import Decision
+from .evaluation import gate1
 from .schema import Config, Prediction, WorkloadProfile
 
 ERRORS = {
@@ -102,7 +104,7 @@ RESEARCH_HINT = "\ntula accuracy --research adds the replay backtest and the val
 # Each table's columns, for its header and its rows alike
 COUNTS = "{:>8}  {:>14}  {:>10}  {:>15}  {:>11}  {:>13}  {}"
 EXPLAINED = "{:>8} {:>7} {:>7} {:>7} {:>8} {:>8} {:>8} {:>8} {:>7} {:>6} {:>6} {:>4}  {}"
-CHECKED = f"  {'class':14} {'n':>5} {'MAPE':>6} {'coverage':>9}   validation check"  # its rows are model.gate1's
+CHECKED = f"  {'class':14} {'n':>5} {'MAPE':>6} {'coverage':>9}   validation check"  # its rows are gate1's
 
 money = lambda x: "no price" if x is None else f"${x:.4f}"
 plural = lambda n, word: f"{n} {word}{'s' * (n != 1)}"
@@ -129,9 +131,9 @@ def clock(runtime_s: float) -> Clock:
     return Clock("min", 60) if runtime_s < 36000 else Clock("h", 3600)
 
 
-def basis(billing: model.Billing, prices: dict) -> str:
+def basis(billing: Billing, prices: dict) -> str:
     """The billing basis in words, with its minimum billed time per node."""
-    overhead, minimum = model.billed_terms(billing, prices)
+    overhead, minimum = billed_terms(billing, prices)
     at_least = f"at least {minimum:.0f} s per node" if minimum else "no minimum"
     return f"{billing.basis}, {BILLING[billing.basis].format(overhead=overhead)}, {at_least}"
 
@@ -139,7 +141,7 @@ def basis(billing: model.Billing, prices: dict) -> str:
 # A stored prediction and the run that checked it, for ingest and accuracy
 
 
-def score(r: Prediction, billing: model.Billing, prices: dict) -> str:
+def score(r: Prediction, billing: Billing, prices: dict) -> str:
     """What was estimated, what was measured, and what that verifies."""
     workers, t = r.config.workers, clock(r.p50_s)
     if r.status == "failed":
@@ -186,9 +188,9 @@ def _sla_met(r: Prediction, t: Clock) -> str:
     return f"SLA {t(r.sla_s)} {'met' if r.actual_s <= r.sla_s else 'MISSED'} · "
 
 
-def _saving(r: Prediction, billing: model.Billing, prices: dict) -> str:
+def _saving(r: Prediction, billing: Billing, prices: dict) -> str:
     """The trial's cost, priced now, and compared with the baseline only on the basis and prices it was made on."""
-    spent, before = model.cost(r.config, r.actual_s, prices, billing), r.cost_current
+    spent, before = cost(r.config, r.actual_s, prices, billing), r.cost_current
     if spent is None:
         return ""
     if other := priced_otherwise(r, billing, prices):
@@ -213,7 +215,7 @@ def price_fingerprint(prices: dict) -> str:
     return hashlib.sha256(json.dumps(prices, sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest()
 
 
-def priced_otherwise(r: Prediction, billing: model.Billing, prices: dict) -> list[str]:
+def priced_otherwise(r: Prediction, billing: Billing, prices: dict) -> list[str]:
     """The billing basis and price file a prediction was made on, where they differ from today's or weren't recorded:
     its baseline cost can't be compared with a trial priced today."""
     made_on, unrecorded = r.sources, object()
@@ -258,9 +260,9 @@ class View(NamedTuple):
 
     p: WorkloadProfile  # the job's latest usable run, at its current config
     runs: list[WorkloadProfile]  # the job's complete runs at that config
-    d: model.Decision
+    d: Decision
     sla: float | None
-    billing: model.Billing
+    billing: Billing
     prices: dict
 
     @property
@@ -299,11 +301,11 @@ def verdict(v: View) -> str:
 
 def context(v: View) -> str:
     """The job, its current configuration, the billing basis and the prices."""
-    c, rate, cluster = v.c, model.rate(v.c, v.prices, v.billing.master), ""
-    if rate is not None:
+    c, per_second, cluster = v.c, rate(v.c, v.prices, v.billing.master), ""
+    if per_second is not None:
         cluster = (
             f"; {plural(c.workers, 'worker')} + {v.prices['master_nodes']} master "
-            f"({v.billing.master or c.instance_type}): {money(rate * 3600)} per hour"
+            f"({v.billing.master or c.instance_type}): {money(per_second * 3600)} per hour"
         )
     return (
         f"\n{v.p.job} · {plural(len(v.runs), 'complete run')} · {c.workers} × {c.instance_type}, "
@@ -316,9 +318,9 @@ def context(v: View) -> str:
 
 def inspect_only(v: View, latest: list[WorkloadProfile]) -> str:
     """The latest runs as measured, and what would let Tula decide. No cost when the current config has no price."""
-    priced, lines = model.rate(v.c, v.prices, v.billing.master), []
+    priced, lines = rate(v.c, v.prices, v.billing.master), []
     for p in latest:
-        spent = money(model.cost(p.config, p.runtime_s, v.prices, v.billing) if priced else None)
+        spent = money(cost(p.config, p.runtime_s, v.prices, v.billing) if priced else None)
         lines.append(f"measured  {p.app_id}: {v.t(p.runtime_s)}, complete {p.completeness:.0%}, {spent}")
         lines += [f"          - {x}" for x in p.problems]
     hint = next((h for words, h in HINTS.items() if words in v.d.why), "see docs/model.md for the supported setup.")
@@ -474,7 +476,7 @@ def track_record(v: View, stored: list[Prediction]) -> str:
 def explain(v: View) -> str:
     """recommend --explain: how each number is made, then every count's numbers and its first rejection."""
     a, t = v.d.analysis, v.t
-    overhead, minimum = model.billed_terms(v.billing, v.prices)
+    overhead, minimum = billed_terms(v.billing, v.prices)
     lines = ["\nhow these numbers are made (docs/model.md)"]
     if "fixed_s" in a:
         lines.append(
@@ -558,14 +560,14 @@ def trial_steps(v: View, settings: str, pid: str, machine_known: bool) -> str:
 # predict
 
 
-def current_config(runs: list[WorkloadProfile], constants: dict, billing: model.Billing, prices: dict) -> str:
+def current_config(runs: list[WorkloadProfile], constants: dict, billing: Billing, prices: dict) -> str:
     p, c, t = runs[-1], runs[0].config, clock(runs[-1].runtime_s)
     return (
         f"{p.job}: {p.shape()['class']}, {len(runs)} run(s) at the current config, Spark {p.engine_version}, "
         f"{c.workers} x {c.instance_type}\n"
         f"model constants: {constants['source']}; prices: {prices['source']}; billing: {basis(billing, prices)}\n"
         f"  current:   {c.workers} workers, {_partitions(c)}  {t(statistics.median(p.runtime_s for p in runs))} "
-        f"measured  {money(model.current_cost(runs, prices, billing))} per run"
+        f"measured  {money(current_cost(runs, prices, billing))} per run"
     )
 
 
@@ -582,12 +584,12 @@ def worker_what_if(r: dict, now: int, t: Clock) -> str:
     )
 
 
-def stage_what_if(c: Config, p50: float, p95: float, cost: float | None, t: Clock) -> str:
+def stage_what_if(c: Config, p50: float, p95: float, spent: float | None, t: Clock) -> str:
     """A what-if on the machine type or the partition size, from the stage estimator."""
     return (
         f"  what-if:   {c.workers} x {c.instance_type}, {_partitions(c)}  point {t(p50)}, upper {t(p95)} (stage "
         "estimator, experimental: machine type and partition size are outside the supported worker-count trial; "
-        f"empirical bound, p95 coverage unvalidated)  {money(cost)} per run"
+        f"empirical bound, p95 coverage unvalidated)  {money(spent)} per run"
     )
 
 
@@ -598,7 +600,7 @@ def _partitions(c: Config) -> str:
 # accuracy
 
 
-def accuracy(job: str | None, stored: list[Prediction], billing: model.Billing, prices: dict) -> str:
+def accuracy(job: str | None, stored: list[Prediction], billing: Billing, prices: dict) -> str:
     """Each stored prediction and what checked it, then forecast accuracy, guarded runtime coverage, SLA compliance and
     realized savings, each over its own trials."""
     lines = []
@@ -663,9 +665,9 @@ def _compliance(trials: list[Prediction]) -> str:
     return f"{met} of {len(done)} checked trials met their SLA; {len(done) - met - failed} late, {failed} failed"
 
 
-def _realized(held: list[Prediction], billing: model.Billing, prices: dict) -> str:
+def _realized(held: list[Prediction], billing: Billing, prices: dict) -> str:
     comparable = [r for r in held if r.cost_current and not priced_otherwise(r, billing, prices)]
-    paid = [(r.cost_current, model.cost(r.config, r.actual_s, prices, billing)) for r in comparable]
+    paid = [(r.cost_current, cost(r.config, r.actual_s, prices, billing)) for r in comparable]
     paid = [(before, after) for before, after in paid if after is not None]
     line = f"{NOT_YET}, on the prices and basis it was predicted on"
     if paid:
@@ -696,18 +698,18 @@ def validation(stored: list[Prediction], runs: list[WorkloadProfile]) -> str:
 
 
 def held_out(checks: dict[str, tuple[list[float], list[bool]]]) -> str:
-    """model.held_out's validation check, over every job."""
+    """evaluation.held_out's validation check, over every job."""
     none = ["  none: it needs several configs of a job, each with more than one run"]
     return "\n".join([f"\n{CHECKED}{HELD_OUT}", *(_checked(checks) or none)])
 
 
 def _checked(checks: dict[str, tuple[list[float], list[bool]]]) -> list[str]:
     """One row per workload class, from its errors and whether each run stayed within its bound."""
-    return [f"  {cls:14} {model.gate1(errors, covered)}" for cls, (errors, covered) in sorted(checks.items())]
+    return [f"  {cls:14} {gate1(errors, covered)}" for cls, (errors, covered) in sorted(checks.items())]
 
 
 def backtest(replays: list[tuple], job: str | None) -> str:
-    """model.backtest's errors per job and kind of change: every job's, or one's."""
+    """evaluation.backtest's errors per job and kind of change: every job's, or one's."""
     errors = {}
     for name, change, _, _, predicted, actual in replays:
         if job in (None, name):

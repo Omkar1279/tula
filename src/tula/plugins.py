@@ -22,7 +22,7 @@ class EngineAdapter(Protocol):
     engine: str
 
     def settings(self, config: Config) -> str: ...
-    def runtime(self, profile: WorkloadProfile, new: Config, delta_wave: float, move) -> float: ...  # move: model.Move
+    def runtime(self, profile: WorkloadProfile, new: Config, delta_wave: float, move) -> float: ...  # move: stage.Move
 
 
 def load(group: str, name: str):

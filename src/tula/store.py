@@ -10,7 +10,7 @@ from pathlib import Path
 
 import msgspec
 
-from . import model
+from .runtime import MIN_COMPLETENESS, conditions
 from .schema import Prediction, WorkloadProfile
 
 _DDL = """
@@ -182,7 +182,7 @@ def add_run(db: sqlite3.Connection, p: WorkloadProfile, cost: float | None = Non
             return False
         if not (t := trial(db, p)) or not t[2]:
             return True
-        if p.completeness < model.MIN_COMPLETENESS:
+        if p.completeness < MIN_COMPLETENESS:
             db.execute(
                 "UPDATE predictions SET status = 'failed', scored_app_id = ?, conditions = ?, actual_runtime_s "
                 "= NULL, actual_cost = NULL WHERE id = ?",
@@ -193,7 +193,7 @@ def add_run(db: sqlite3.Connection, p: WorkloadProfile, cost: float | None = Non
         db.execute(
             "UPDATE predictions SET status = 'scored', scored_app_id = ?, actual_runtime_s = ?, "
             "actual_cost = ?, conditions = ? WHERE id = ?",
-            (p.app_id, p.runtime_s, cost, _json(model.conditions(basis, p) if basis else ["basis runs missing"]), t[0]),
+            (p.app_id, p.runtime_s, cost, _json(conditions(basis, p) if basis else ["basis runs missing"]), t[0]),
         )
     return True
 

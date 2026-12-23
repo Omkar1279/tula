@@ -1,6 +1,6 @@
 """The command line. Every command loads a Session, decides or measures, shows a report and records at most one thing:
-ingest stores runs, recommend stores the trial prediction, and accuracy and predict (deprecated) store nothing. Every
-runtime, cost and decision comes from model and every report's wording from report."""
+ingest stores runs, recommend stores the trial prediction, and accuracy and predict (deprecated) store nothing. The
+calculations live in runtime, cost, decision and evaluation, and the wording in report."""
 
 import re
 import sqlite3
@@ -12,9 +12,14 @@ import msgspec
 import typer
 from msgspec.structs import replace
 
-from . import model, plugins, report, store
+from . import plugins, report, store
+from .cost import Billing, billed_terms, cost
+from .decision import decide
+from .evaluation import backtest, held_out
 from .report import ERRORS
-from .schema import Config, Job, Settings, WorkloadProfile
+from .runtime import MIN_COMPLETENESS, basis
+from .schema import Config, Job, Settings, WorkloadProfile, data
+from .stage import estimate, move
 
 app = typer.Typer(
     add_completion=False,
@@ -106,14 +111,14 @@ class Session(NamedTuple):
     settings: Settings
     history: sqlite3.Connection
     prices: dict
-    billing: model.Billing
+    billing: Billing
     constants: dict
 
     @property
     def instances(self) -> dict | None:
         """The measured machine factors the price file names; without them, machine types are assumed equal per core."""
         name = self.prices.get("instances")
-        return model.data(f"instances/{name}") if name else None
+        return data(f"instances/{name}") if name else None
 
     def job(self, name: str) -> Job:
         """The job's own settings, all unset when tula.toml doesn't name it."""
@@ -136,9 +141,9 @@ def _load(config: Path, db: Path | None, write: bool = False) -> Session:
     except msgspec.DecodeError as e:
         fail(f"{config}: {e}")
     prices = plugins.load("prices", settings.price_provider).prices(settings.prices)
-    billing = model.Billing(settings.billing, settings.cluster_overhead_s, settings.master)
+    billing = Billing(settings.billing, settings.cluster_overhead_s, settings.master)
     try:
-        model.billed_terms(billing, prices)
+        billed_terms(billing, prices)
     except ValueError as e:
         fail(ERRORS["billing"].format(config=config, error=e))
     path = db or settings.db
@@ -148,7 +153,7 @@ def _load(config: Path, db: Path | None, write: bool = False) -> Session:
         fail(str(e))
     except sqlite3.OperationalError:
         fail(ERRORS["no history"].format(db=path))
-    return Session(settings, history, prices, billing, model.data("constants"))
+    return Session(settings, history, prices, billing, data("constants"))
 
 
 def _runs(s: Session, job: str) -> tuple[list[WorkloadProfile], list[WorkloadProfile]]:
@@ -159,7 +164,7 @@ def _runs(s: Session, job: str) -> tuple[list[WorkloadProfile], list[WorkloadPro
         jobs = ", ".join(sorted({p.job for p in every}))
         fail(ERRORS["unknown job" if jobs else "empty history"].format(job=job, jobs=jobs))
     try:
-        return model.basis(mine, job), mine
+        return basis(mine, job), mine
     except ValueError:
         return [], mine
 
@@ -190,7 +195,7 @@ def ingest(paths: list[Path], db: Db = None, config: ConfigFile = TULA_TOML, ins
             continue
         new = _store_run(s, p)
         stored[new] += 1
-        if new and p.completeness >= model.MIN_COMPLETENESS:
+        if new and p.completeness >= MIN_COMPLETENESS:
             ready.add(p.job)
     typer.echo(report.ingest_total(stored[True], stored[False], skipped))
     if not any(stored.values()):
@@ -211,7 +216,7 @@ def _with_machine(s: Session, p: WorkloadProfile, config: Path) -> WorkloadProfi
 def _store_run(s: Session, p: WorkloadProfile) -> bool:
     """Store one run and show it with the predictions it checks. False when it was stored already."""
     before = store.trial(s.history, p)  # the prediction this run is a trial of, and the run that checks it until now
-    new = store.add_run(s.history, p, model.cost(p.config, p.runtime_s, s.prices, s.billing))
+    new = store.add_run(s.history, p, cost(p.config, p.runtime_s, s.prices, s.billing))
     typer.echo(report.ingested(p, new))
     if new:
         for scored in store.predictions(s.history, scored_app_id=p.app_id):
@@ -274,7 +279,7 @@ def _decide(
     margin: float | None,
 ) -> report.View:
     p = (runs or every)[-1]
-    d = model.decide(
+    d = decide(
         runs,
         allowed or list(range(s.prices["min_workers"], p.config.workers + 1)),
         sla,
@@ -340,9 +345,9 @@ def accuracy(
 
 def _research(s: Session, job: str | None, stored: list) -> str:
     runs, machines = store.runs(s.history), s.prices["machines"]
-    parts = [report.validation(stored, runs), report.backtest(model.backtest(runs, s.instances, machines), job)]
+    parts = [report.validation(stored, runs), report.backtest(backtest(runs, s.instances, machines), job)]
     if not job:  # the held-out check pools every job of a class
-        parts.append(report.held_out(model.held_out(runs, s.constants, s.instances, machines)))
+        parts.append(report.held_out(held_out(runs, s.constants, s.instances, machines)))
     return "\n".join(part for part in parts if part)
 
 
@@ -368,7 +373,7 @@ def predict(
         fail(ERRORS["no complete run"].format(job=job, hint=report.HINTS["no complete run"]))
     now, size = runs[0].config, partition_mb << 20 if partition_mb else None
     new = replace(
-        model.move(now, machine or now.instance_type, s.prices["machines"]),
+        move(now, machine or now.instance_type, s.prices["machines"]),
         workers=workers or now.workers,
         input_split_bytes=size or now.input_split_bytes,
         shuffle_partition_bytes=size or now.shuffle_partition_bytes,
@@ -381,7 +386,7 @@ def predict(
 
 def _worker_what_if(s: Session, runs: list[WorkloadProfile], new: Config) -> str:
     """The worker-count estimate, as recommend's row."""
-    d = model.decide(runs, [new.workers], None, s.prices, s.constants, billing=s.billing)
+    d = decide(runs, [new.workers], None, s.prices, s.constants, billing=s.billing)
     unlisted = {"workers": new.workers, "point": None, "reason": d.why}
     row = next((r for r in d.rows if r["workers"] == new.workers), unlisted)
     return report.worker_what_if(row, runs[0].config.workers, report.clock(runs[-1].runtime_s))
@@ -389,6 +394,6 @@ def _worker_what_if(s: Session, runs: list[WorkloadProfile], new: Config) -> str
 
 def _stage_what_if(s: Session, runs: list[WorkloadProfile], new: Config) -> str:
     own = store.residuals(s.history, runs[0].job)
-    p50, p95 = model.estimate(runs, new, s.constants, own, s.instances, s.prices["machines"])
-    cost = model.cost(new, p50, s.prices, s.billing)
-    return report.stage_what_if(new, p50, p95, cost, report.clock(runs[-1].runtime_s))
+    p50, p95 = estimate(runs, new, s.constants, own, s.instances, s.prices["machines"])
+    spent = cost(new, p50, s.prices, s.billing)
+    return report.stage_what_if(new, p50, p95, spent, report.clock(runs[-1].runtime_s))
