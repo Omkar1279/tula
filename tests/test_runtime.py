@@ -1,4 +1,4 @@
-"""The two-number runtime estimator, model.two_number (docs/model.md#runtime-estimate; the worker-count analysis §7.1
+"""Which runs a prediction starts from and when its conditions hold, then the two-number runtime estimator, model.two_number (docs/model.md#runtime-estimate; the worker-count analysis §7.1
 and §7.3): the source runtime, the worked example, the warm-up range, dimensions, boundaries, monotonicity, refusals,
 and its errors on the n2 grid against the existing estimator and inverse scaling. No fitted constant and no target run
 enter a forecast."""
@@ -14,25 +14,34 @@ from msgspec.structs import replace
 
 from tula import model
 from tula.schema import WorkloadProfile
-from test_decision import grid
 
-# the warm-up job is not one
-runs = [p for p in grid() if p.job.startswith("grid_") and p.completeness >= model.MIN_COMPLETENESS]
-# shuffle, 6 workers, the worker-count analysis §7.1
-example = next(p for p in runs if p.app_id == "application_1797605853235_0003")
-COUNTS = range(1, 65)
+from samples import profiles, runs, example, numbers
+
+p = profiles("spark35")["fixture_shuffle"]
+c = replace(p.config, instance_type="n2-standard-4", workers=2)
 
 
-def numbers(p):
-    """(s, N0, W, F, B, B') computed here, apart from the library: slots per worker, workers, task-seconds less
-    warm-up, warm-up, and the fixed time under each reading of the warm-up."""
-    s, n0, done = (
-        p.config.executors_per_node * p.config.cores_per_executor,
-        p.config.workers,
-        [x for x in p.stages if x.tasks_done],
+def test_basis_prefers_fixed_executors():
+    fixed = replace(p, app_id="fixed", started_at="2026-01-01T00:00:00+00:00", config=c)
+    dynamic = replace(
+        p,
+        app_id="dynamic",
+        started_at="2026-02-01T00:00:00+00:00",
+        extensions={"spark": {**p.extensions["spark"], "dynamic_allocation": True}},
     )
-    W, F = sum(x.task_time_s[3] - x.first_wave_s for x in done), sum(x.first_wave_s for x in done)
-    return s, n0, W, F, p.runtime_s - W / (s * n0), p.runtime_s - (W + F) / (s * n0)
+    assert [r.app_id for r in model.basis([fixed, dynamic], p.job)] == ["fixed"]
+
+
+def test_conditions_name_what_changed():
+    assert model.conditions([p], p) == []
+    # twice the input with the same shuffle also halves shuffle bytes per input byte
+    assert model.conditions([p], replace(p, input_bytes=p.input_bytes * 2)) == ["input size", "shuffle per input byte"]
+    assert model.conditions([p], replace(p, engine_version="4.0.0")) == ["Spark version"]
+    dynamic = replace(p, extensions={"spark": {**p.extensions["spark"], "dynamic_allocation": True}})
+    assert model.conditions([p], dynamic) == ["dynamic allocation"]
+
+
+COUNTS = range(1, 65)
 
 
 def scaled(p, k):

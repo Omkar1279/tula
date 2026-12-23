@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from tula import plugins, testing
-from test_spark import LOGS
+from samples import LOGS
 
 EXAMPLE = Path(__file__).parents[1] / "examples/plugin-template/tula_example_prices.py"
 

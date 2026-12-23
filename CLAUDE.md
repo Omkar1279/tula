@@ -46,8 +46,8 @@ Simple first, then fewer lines of code, then optimisation. Never trade simplicit
 
 ```bash
 uv sync --frozen
-uv run --frozen pytest -q                              # about 20 s: all pass but one strict xfail in test_decision.py, which is expected
-uv run --frozen pytest tests/test_decide.py -k <name>  # one test
+uv run --frozen pytest -q                              # about 20 s: all pass but one strict xfail in test_stage.py, which is expected
+uv run --frozen pytest tests/test_decision.py -k <name>  # one test
 sh examples/demo/run.sh                                # the offline demo, as CI runs it
 uv pip install --python .venv/bin/python --no-deps -e examples/plugin-template && .venv/bin/python -m pytest -q examples/plugin-template   # CI's plugin-contract step; uv sync removes the install
 uvx ruff@0.17.8 check src tests benchmarks examples    # must report nothing

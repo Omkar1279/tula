@@ -31,7 +31,7 @@ Before keeping a line, ask three questions:
 - **Tests.**
   - Name each test as a sentence about one behaviour, with a docstring for the scenario.
   - Assert exact values where they are known.
-  - A helper used by three or more tests lives in the test module that owns its data, and other test modules import it from there.
+  - Test a module in the file named after it. Data or a helper that two test modules need lives in `tests/samples.py`.
 - **Speed.** A change made for speed follows [the optimizer's checklist](../roles/optimizer.md).
 
 ## Ruff

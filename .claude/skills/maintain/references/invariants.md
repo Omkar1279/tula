@@ -54,7 +54,7 @@ These protect a user's history and their saving figures. Keep each check, its or
 
 - **History schema.** `store.connect` checks an existing file before anything writes to it: `user_version` 2, then
   the columns, foreign keys, triggers and indexes of `_DDL`. An unsupported file raises `UnsupportedSchemaError`
-  and is left byte-identical. A read-only open never creates a file. `test_store_schema.py` pins this.
+  and is left byte-identical. A read-only open never creates a file. `test_store.py` pins this.
 - **Like-for-like savings.** A trial prediction's `input_files` records `billing`, `prices`, `price_fingerprint` (the
   SHA-256 of the whole price data, not just its source label), `master` and `cluster_overhead_s`. `_priced_otherwise` names every
   one that differs from today's or is missing, and a trial priced otherwise claims no saving.
@@ -86,6 +86,6 @@ Some names look unused inside the repository but are part of the API. Keep:
 - **Benchmarks.** Private benchmarks, when present, import `tula` functions and each other by name; the maintainer's
   private notes (see CLAUDE.md) list those couplings.
 - **Tests.**
-  - Test modules import helpers and data from one another: `profiles`, `LOGS`, `grid`, `four`, `p`, `agrees`,
-    `example`, `numbers` and `runs`.
+  - Each module has one test file. `tests/samples.py` holds the data and helpers that several of them share; test
+    modules never import from one another.
   - There is no `conftest.py` and no `__init__.py`, and none should be added.

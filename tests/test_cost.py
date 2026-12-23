@@ -9,9 +9,8 @@ import pytest
 from msgspec.structs import replace
 
 from tula import model
-from test_decision import four, grid, p
+from samples import four, grid, p, prices
 
-prices = model.data("prices/gcp-us-central1")
 WINDOW, LEGACY = model.Billing("window"), model.Billing()
 STATED = model.Billing("lifecycle", overhead_s=275.0)  # the replay analysis §8: 120 s and 90 s assumed, 65 s measured
 NODE = 0.194236 + 4 * 0.01  # n2-standard-4 per hour, with the Dataproc fee on its 4 vCPUs
@@ -203,3 +202,13 @@ def test_current_cost_is_the_median_run_cost_for_the_decision_and_the_cli():
     r = model.rate(four, prices)
     assert model.current_cost(runs, prices) == pytest.approx(r * 70) and model.cost(four, 55.0, prices) == r * 60
     assert model.current_cost(runs, prices, WINDOW) == pytest.approx(model.cost(four, 55.0, prices, WINDOW))
+
+
+c = replace(p.config, instance_type="n2-standard-4", workers=2)
+
+
+def test_cost_counts_workers_master_and_platform_fee():
+    hourly = 3 * (0.194236 + 4 * 0.01)  # 2 workers and a master, each n2-standard-4 plus the Dataproc fee per vCPU
+    assert abs(model.cost(c, 3600, prices) - hourly) < 1e-9
+    assert model.cost(c, 10, prices) == model.cost(c, 60, prices)  # the first minute is always billed
+    assert model.cost(replace(c, instance_type="laptop"), 60, prices) is None

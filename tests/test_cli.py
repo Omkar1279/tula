@@ -3,6 +3,7 @@ compute, on each billing basis, with the chain floor beside the forecast; `tula 
 Golden outputs: set TULA_REGEN=1 after a deliberate change and review the diff in tests/fixtures/expected/."""
 
 import hashlib, json, os, re, sqlite3
+from importlib.metadata import version
 from pathlib import Path
 
 import msgspec
@@ -14,15 +15,16 @@ from typer.testing import CliRunner
 
 from tula import cli, model, report, spark, store
 from tula.cli import app
-from tula.schema import WorkloadProfile
+from tula.schema import Settings, WorkloadProfile
 
-ROOT = Path(__file__).parents[1]
-EXPECTED, LOGS = ROOT / "tests/fixtures/expected", ROOT / "tests/fixtures/eventlogs"
+from samples import LOGS, MB, ROOT, grid, instances, prices, constants
+
+EXPECTED = ROOT / "tests/fixtures/expected"
 GRID = msgspec.json.decode((ROOT / "benchmarks/results/dataproc-grid-n2.json").read_bytes(), type=list[WorkloadProfile])
 # the worker-count analysis §10's shuffle run
 SOURCE = next(p for p in GRID if p.app_id == "application_1797605853235_0003")
 TRIAL = next(p for p in GRID if p.app_id == "application_1797602894442_0027")  # a 4-worker run of the same job
-ALLOWED, prices, constants = [2, 3, 4, 5, 6, 8, 12], model.data("prices/gcp-us-central1"), model.data("constants")
+ALLOWED = [2, 3, 4, 5, 6, 8, 12]
 BASES = {
     "window": model.Billing("window"),
     "lifecycle": model.Billing("lifecycle", overhead_s=275.0),
@@ -647,3 +649,157 @@ def test_zero_quota_is_rejected_before_deciding(tmp_path):
 def test_zero_allowed_count_is_rejected_by_platform_minimum():
     d = model.decide([SOURCE], [0, 4], 85, prices, constants)
     assert next(r for r in d.rows if r["workers"] == 0)["reason"].startswith("platform minimum")
+
+
+def test_cli_version_matches_package_metadata():
+    result = CliRunner().invoke(app, ["--version"])
+    assert result.exit_code == 0 and result.output.strip() == version("tula")
+
+
+def test_predict_and_recommend_commands(tmp_path):
+    """Supersedes 'predict stores a prediction': a what-if, deprecated, stores nothing; only a count to test is."""
+    db, run = str(tmp_path / "tula.db"), CliRunner().invoke
+    run(app, ["ingest", str(LOGS / "spark35"), "--db", db, "--instance-type", "n2-standard-4"])
+    out = run(app, ["predict", "fixture_shuffle", "--workers", "3", "--db", db]).output
+    assert "what-if:   3 workers" in out and "not stored" in out and "deprecated" in out
+    out = run(app, ["recommend", "fixture_narrow", "--sla", "60", "--db", db]).output  # a 1-worker local run
+    assert "keep: no allowed count is below the current one" in out and "level B: the range end" in out  # no gate
+    assert (
+        store.predictions(store.connect(db)) == []
+        and "no trial predictions yet" in run(app, ["accuracy", "--db", db]).output
+    )
+
+
+def test_recommend_without_an_sla_is_an_estimate_without_a_trial(tmp_path):
+    """Supersedes 'insufficient evidence' without an SLA (the worker-count analysis §9.4): the cheapest count, and no
+    trial."""
+    db, run = str(tmp_path / "tula.db"), CliRunner().invoke
+    run(app, ["ingest", str(LOGS / "spark35"), "--db", db, "--instance-type", "n2-standard-4"])
+    out = run(app, ["recommend", "fixture_narrow", "--db", db]).output
+    assert "estimate only: no runtime limit (SLA)" in out and store.predictions(store.connect(db)) == []
+
+
+def test_settings_file_sets_the_sla(tmp_path):
+    assert Settings.load(tmp_path / "missing.toml") == Settings()
+    config, db = tmp_path / "tula.toml", tmp_path / "t.db"
+    config.write_text(f'db = "{db}"\nworkers = [2, 4]\n\n[jobs.fixture_narrow]\nsla_s = 60\n')
+    run = CliRunner().invoke
+    run(app, ["ingest", str(LOGS / "spark35"), "--config", str(config), "--instance-type", "n2-standard-4"])
+    assert (
+        "keep: no allowed count is below" in run(app, ["recommend", "fixture_narrow", "--config", str(config)]).output
+    )
+    config.write_text('dbb = "typo.db"\n')
+    assert run(app, ["accuracy", "--config", str(config)]).exit_code != 0  # unknown keys are errors, not ignored
+    config.write_text("partition_mb = [64]\n")  # the multi-config search's settings are gone, so they are errors too
+    assert run(app, ["accuracy", "--config", str(config)]).exit_code != 0
+
+
+def grid_history(tmp_path, sla, scores=0):
+    """A history with the shuffle job's 6-worker, 64 MB grid runs, a tula.toml allowing 2, 4 and 6 workers, and
+    `scores` checked predictions with conditions held, each scored by a copy of a source run."""
+    db, config = store.connect(tmp_path / "t.db"), tmp_path / "tula.toml"
+    src = [
+        r for r in grid() if r.job == "grid_shuffle" and r.config.workers == 6 and r.config.input_split_bytes == 64 * MB
+    ]
+    for r in src:
+        store.add_run(db, r)
+    for i in range(scores):
+        store.add_prediction(
+            db, r.job, "predict", r.config, [r.app_id], r.input_bytes, r.runtime_s, r.runtime_s, None, None, {}
+        )
+        store.add_run(
+            db,
+            replace(
+                r,
+                app_id=f"score{i}",
+                runtime_s=r.runtime_s * (1 + i / 1000),
+                started_at=f"2999-01-01T00:00:{i:02}+00:00",
+            ),
+        )
+    config.write_text(f'db = "{tmp_path / "t.db"}"\nworkers = [2, 4, 6]\n\n[jobs.grid_shuffle]\nsla_s = {sla}\n')
+    library = model.decide(
+        model.basis(store.runs(db), "grid_shuffle"),
+        [2, 4, 6],
+        sla,
+        prices,
+        model.data("constants"),
+        store.residuals(db, "grid_shuffle"),
+        instances,
+    )
+    return db, CliRunner().invoke(app, ["recommend", "grid_shuffle", "--config", str(config)]).output, library
+
+
+def test_the_cli_shows_and_stores_the_library_decision_from_the_first_runs(tmp_path):
+    """Supersedes the CLI's 'insufficient evidence' without 19 own scores (the worker-count analysis §9.4): from the
+    source runs alone it shows the library's decision, row by row, and stores the count to test with its point estimate
+    as p50 and its guarded runtime as the upper value. Supersedes the check of the table's pre-step-6 layout: the
+    report's rows are read back and compared with the library's (test_cli.agrees)."""
+    db, out, d = grid_history(tmp_path, 100)
+    assert (d.verdict, d.workers) == ("test", 4)
+    agrees(out, d)
+    (stored,) = [r for r in store.predictions(db) if r[2] == "recommend"]
+    row, src = next(r for r in d.rows if r["workers"] == 4), model.basis(store.runs(db), "grid_shuffle")
+    # only the count changes
+    assert msgspec.json.decode(stored[4], type=model.Config) == replace(src[0].config, workers=4)
+    assert (stored[5], stored[6]) == (row["point"], row["guarded"])
+
+
+def test_a_scored_trial_of_the_two_number_estimate_stays_out_of_the_stage_estimators_scores(tmp_path):
+    """Stored predictions name their estimator, and the scores behind `tula predict`'s bound and the level C line are
+    the stage estimator's alone, as before step 4."""
+    db, _, _ = grid_history(tmp_path, 100, scores=2)
+    src = model.basis(store.runs(db), "grid_shuffle")
+    assert [
+        json.loads(x)["estimate"] for (x,) in db.execute("SELECT input_files FROM predictions WHERE kind = 'recommend'")
+    ] == ["two-number"]
+    store.add_run(
+        db,
+        replace(
+            src[0], app_id="trial", config=replace(src[0].config, workers=4), started_at="2999-01-02T00:00:00+00:00"
+        ),
+    )
+    assert [r[3] for r in store.predictions(db) if r[2] == "recommend"] == ["scored"]
+    assert len(store.residuals(db, "grid_shuffle")) == 2
+
+
+def test_the_cli_decides_the_same_with_19_own_scores(tmp_path):
+    """Supersedes the CLI's qualified bound from 19 own scores: they are reported and not used until step 8 filters
+    them by model version, so the decision is the one made without them."""
+    db, out, d = grid_history(tmp_path, 100, scores=19)
+    runs = model.basis(store.runs(db), "grid_shuffle")
+    none = model.decide(runs, [2, 4, 6], 100, prices, model.data("constants"), (), instances)
+    assert (
+        len(store.residuals(db, "grid_shuffle")) == 19 and "own 19 scores" in out and f"test 4 workers: {d.why}" in out
+    )
+    assert (d.verdict, d.workers, d.rows, d.analysis) == (none.verdict, none.workers, none.rows, none.analysis)
+
+
+@pytest.mark.parametrize("sla, verdict", [(40, "no supported downsizing decision"), (70, "keep"), (85, "test")])
+def test_the_cli_the_library_and_evaluate_decide_alike(tmp_path, sla, verdict):
+    """Supersedes the check that 19 scores at the bundled bound made the CLI decide as evaluate() did: with the same
+    forecast the CLI, the library and benchmark decision check's evaluate() make the same decision, with no scores at
+    all."""
+    db, out, d = grid_history(tmp_path, sla)
+    src = model.basis(store.runs(db), "grid_shuffle")
+    gate2 = model.evaluate(
+        grid(), "grid_shuffle", src[0].config, sla, model.data("constants"), prices, instances, estimator="two-number"
+    )["decision"]
+    assert gate2 == d and d.verdict == verdict
+    assert f"{d.verdict}{f' {d.workers} workers' if d.verdict == 'test' else ''}: {d.why}" in out
+
+
+def test_accuracy_never_calls_a_guarded_runtime_a_p95(tmp_path):
+    """Supersedes the 'upper/guarded' column: accuracy names a trial's guarded runtime as such, never a p95, and its
+    coverage line says it is not a calibrated one."""
+    _, out, d = grid_history(tmp_path, 100)
+    assert "  guarded runtime is not a calibrated p95" in out.splitlines()  # the evidence, one part per line
+    result = CliRunner().invoke(app, ["accuracy", "--config", str(tmp_path / "tula.toml")])
+    (line,) = [x for x in result.output.splitlines() if x.startswith("  open ")]
+    guarded = next(r["guarded"] for r in d.rows if r["workers"] == d.workers)
+    assert (
+        result.exit_code == 0
+        and f"guarded {guarded:.1f} s against the SLA 100.0 s" in line
+        and "p95" not in line
+        and "p50" not in line
+    )
+    assert "  guarded coverage    none yet" in result.output

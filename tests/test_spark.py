@@ -14,14 +14,7 @@ from typer.testing import CliRunner
 from tula import model, spark, store
 from tula.cli import app
 
-FIXTURES = Path(__file__).parent / "fixtures"
-LOGS = FIXTURES / "eventlogs"
-
-
-def profiles(version: str) -> dict:
-    logs, skipped = spark.find_logs([LOGS / version])
-    assert len(logs) == 3 and not skipped
-    return {p.job: p for p in map(spark.collect, logs)}
+from samples import FIXTURES, LOGS, profiles
 
 
 def log_file(job: str) -> Path:  # the Spark 3.5 log, a single plain file, of one fixture job
