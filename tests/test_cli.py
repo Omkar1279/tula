@@ -13,9 +13,13 @@ import typer
 from msgspec.structs import replace
 from typer.testing import CliRunner
 
-from tula import cli, model, report, spark, store
+from tula import cli, report, spark, store
 from tula.cli import app
-from tula.schema import Settings, WorkloadProfile
+from tula.cost import Billing
+from tula.decision import Decision, decide
+from tula.evaluation import evaluate
+from tula.runtime import MIN_COMPLETENESS, basis as basis_runs, floor, two_number
+from tula.schema import Config, Settings, WorkloadProfile, data
 
 from samples import LOGS, MB, ROOT, grid, instances, prices, constants
 
@@ -26,14 +30,14 @@ SOURCE = next(p for p in GRID if p.app_id == "application_1797605853235_0003")
 TRIAL = next(p for p in GRID if p.app_id == "application_1797602894442_0027")  # a 4-worker run of the same job
 ALLOWED = [2, 3, 4, 5, 6, 8, 12]
 BASES = {
-    "window": model.Billing("window"),
-    "lifecycle": model.Billing("lifecycle", overhead_s=275.0),
-    "window+min": model.Billing(),
+    "window": Billing("window"),
+    "lifecycle": Billing("lifecycle", overhead_s=275.0),
+    "window+min": Billing(),
 }
 run = CliRunner().invoke
 
 
-def agrees(out: str, d: model.Decision) -> None:
+def agrees(out: str, d: Decision) -> None:
     """The report shows decide()'s decision: its verdict line first and unchanged (benchmarks/before_after.py and
     decision_paths.py read it), its evidence, and every count's numbers as the library computed them, to the printed
     precision (seconds here)."""
@@ -137,7 +141,7 @@ def test_worked_example_worked_example_through_the_cli(tmp_path, basis, c0, guar
     window basis meeting the SLA doesn't guarantee the saving, and the report says so."""
     _, config = history(tmp_path, basis)
     out = run(app, ["recommend", "grid_shuffle", "--sla", "85s", "--config", str(config)]).output
-    d = model.decide([SOURCE], ALLOWED, 85.0, prices, constants, billing=BASES[basis])
+    d = decide([SOURCE], ALLOWED, 85.0, prices, constants, billing=BASES[basis])
     agrees(out, d)
     assert out.startswith("test 4 workers") and f"{c0} (list price)" in out and "52.5 s to 56.0 s" in out
     assert "checked at 71.9 s, the range end +28.3%: 13.1 s headroom" in out
@@ -166,7 +170,7 @@ def test_the_cli_shows_the_library_decision_on_every_basis(tmp_path, basis, marg
             *(["--margin", margin] if margin else []),
         ],
     ).output
-    d = model.decide([SOURCE], ALLOWED, sla, prices, constants, billing=BASES[basis], margin=0.1 if margin else None)
+    d = decide([SOURCE], ALLOWED, sla, prices, constants, billing=BASES[basis], margin=0.1 if margin else None)
     agrees(out, d)
     stored = store.predictions(db, "grid_shuffle")
     assert len(stored) == (d.verdict == "test")
@@ -194,19 +198,19 @@ def test_the_cli_shows_the_library_decision_on_every_basis(tmp_path, basis, marg
 
 
 def test_the_library_floor_reproduces_floor_txt():
-    """The chain floor from model.floor matches benchmarks/results/analytic/floor.txt: no grid run finished below its
+    """The chain floor from runtime.floor matches benchmarks/results/analytic/floor.txt: no grid run finished below its
     own floor, the per-job medians of floor / runtime, and the shuffle example's 29.0 s."""
     saved = (ROOT / "benchmarks/results/analytic/floor.txt").read_text()
-    runs = [p for p in GRID if p.job.startswith("grid_") and p.completeness >= model.MIN_COMPLETENESS]
+    runs = [p for p in GRID if p.job.startswith("grid_") and p.completeness >= MIN_COMPLETENESS]
     assert (
-        f"chain (driver + longest parent-linked chain)         own {sum(model.floor(p) > p.runtime_s for p in runs)}/81"
+        f"chain (driver + longest parent-linked chain)         own {sum(floor(p) > p.runtime_s for p in runs)}/81"
         in saved
     )
     for job in ("grid_narrow", "grid_shuffle", "grid_skewed"):
-        median = np.median([model.floor(p) / p.runtime_s for p in runs if p.job == job])
+        median = np.median([floor(p) / p.runtime_s for p in runs if p.job == job])
         assert re.search(rf"{job} .*chain {median:.2f} x T0", saved)
-    assert f"chain floor {model.floor(SOURCE):.1f} s" in saved
-    assert model.decide([SOURCE], ALLOWED, 85.0, prices, constants).analysis["floor_s"] == model.floor(SOURCE)
+    assert f"chain floor {floor(SOURCE):.1f} s" in saved
+    assert decide([SOURCE], ALLOWED, 85.0, prices, constants).analysis["floor_s"] == floor(SOURCE)
 
 
 @pytest.mark.parametrize(
@@ -442,7 +446,7 @@ def test_every_command_gives_a_worker_count_the_same_forecast(tmp_path, basis):
     numbers of decide()'s row, the two-number estimate; recommend --dry-run prints recommend's report up to what it
     records. Only a change of machine type or partition size reaches the stage estimator, labelled experimental."""
     _, config = history(tmp_path, basis)
-    d = model.decide([SOURCE], ALLOWED, 85.0, prices, constants, billing=BASES[basis])
+    d = decide([SOURCE], ALLOWED, 85.0, prices, constants, billing=BASES[basis])
     real, dry = (
         run(app, ["recommend", "grid_shuffle", "--sla", "85", "--config", str(config), *x]).output
         for x in ([], ["--dry-run"])
@@ -454,7 +458,7 @@ def test_every_command_gives_a_worker_count_the_same_forecast(tmp_path, basis):
         out = run(app, ["predict", "grid_shuffle", "--workers", str(r["workers"]), "--config", str(config)]).output
         assert report.span(r["low"], r["high"], t, " to ") + f", point {t(r['point'])} (two-number estimate" in out
         assert report.span(r["cost_point"], r["cost"], f4, " to ") + " per run" in out
-        two = model.two_number(SOURCE, r["workers"])
+        two = two_number(SOURCE, r["workers"])
         assert (r["point"], r["low"], r["high"]) == (two.point, two.low, two.high)
     out = run(app, ["predict", "grid_shuffle", "--machine", "n2-standard-8", "--config", str(config)]).output
     assert "stage estimator, experimental" in out and "two-number" not in out
@@ -549,7 +553,7 @@ def test_accuracy_keeps_forecast_coverage_sla_and_saving_apart(tmp_path, ingest)
         "1 trial prediction from tula recommend: 1 scored, 0 failed, 0 not yet checked; 1 what-if stored by tula "
         "predict before 0.1, listed and left out" in out
     )
-    mape = abs(model.two_number(SOURCE, 4).point - TRIAL.runtime_s) / TRIAL.runtime_s
+    mape = abs(two_number(SOURCE, 4).point - TRIAL.runtime_s) / TRIAL.runtime_s
     for line in (
         (
             f"  forecast accuracy   MAPE {mape:.1%} against the point estimate over 1 scored trial with conditions "
@@ -647,7 +651,7 @@ def test_zero_quota_is_rejected_before_deciding(tmp_path):
 
 
 def test_zero_allowed_count_is_rejected_by_platform_minimum():
-    d = model.decide([SOURCE], [0, 4], 85, prices, constants)
+    d = decide([SOURCE], [0, 4], 85, prices, constants)
     assert next(r for r in d.rows if r["workers"] == 0)["reason"].startswith("platform minimum")
 
 
@@ -717,12 +721,12 @@ def grid_history(tmp_path, sla, scores=0):
             ),
         )
     config.write_text(f'db = "{tmp_path / "t.db"}"\nworkers = [2, 4, 6]\n\n[jobs.grid_shuffle]\nsla_s = {sla}\n')
-    library = model.decide(
-        model.basis(store.runs(db), "grid_shuffle"),
+    library = decide(
+        basis_runs(store.runs(db), "grid_shuffle"),
         [2, 4, 6],
         sla,
         prices,
-        model.data("constants"),
+        data("constants"),
         store.residuals(db, "grid_shuffle"),
         instances,
     )
@@ -738,9 +742,9 @@ def test_the_cli_shows_and_stores_the_library_decision_from_the_first_runs(tmp_p
     assert (d.verdict, d.workers) == ("test", 4)
     agrees(out, d)
     (stored,) = [r for r in store.predictions(db) if r[2] == "recommend"]
-    row, src = next(r for r in d.rows if r["workers"] == 4), model.basis(store.runs(db), "grid_shuffle")
+    row, src = next(r for r in d.rows if r["workers"] == 4), basis_runs(store.runs(db), "grid_shuffle")
     # only the count changes
-    assert msgspec.json.decode(stored[4], type=model.Config) == replace(src[0].config, workers=4)
+    assert msgspec.json.decode(stored[4], type=Config) == replace(src[0].config, workers=4)
     assert (stored[5], stored[6]) == (row["point"], row["guarded"])
 
 
@@ -748,7 +752,7 @@ def test_a_scored_trial_of_the_two_number_estimate_stays_out_of_the_stage_estima
     """Stored predictions name their estimator, and the scores behind `tula predict`'s bound and the level C line are
     the stage estimator's alone, as before step 4."""
     db, _, _ = grid_history(tmp_path, 100, scores=2)
-    src = model.basis(store.runs(db), "grid_shuffle")
+    src = basis_runs(store.runs(db), "grid_shuffle")
     assert [
         json.loads(x)["estimate"] for (x,) in db.execute("SELECT input_files FROM predictions WHERE kind = 'recommend'")
     ] == ["two-number"]
@@ -766,8 +770,8 @@ def test_the_cli_decides_the_same_with_19_own_scores(tmp_path):
     """Supersedes the CLI's qualified bound from 19 own scores: they are reported and not used until step 8 filters
     them by model version, so the decision is the one made without them."""
     db, out, d = grid_history(tmp_path, 100, scores=19)
-    runs = model.basis(store.runs(db), "grid_shuffle")
-    none = model.decide(runs, [2, 4, 6], 100, prices, model.data("constants"), (), instances)
+    runs = basis_runs(store.runs(db), "grid_shuffle")
+    none = decide(runs, [2, 4, 6], 100, prices, data("constants"), (), instances)
     assert (
         len(store.residuals(db, "grid_shuffle")) == 19 and "own 19 scores" in out and f"test 4 workers: {d.why}" in out
     )
@@ -780,9 +784,9 @@ def test_the_cli_the_library_and_evaluate_decide_alike(tmp_path, sla, verdict):
     forecast the CLI, the library and benchmark decision check's evaluate() make the same decision, with no scores at
     all."""
     db, out, d = grid_history(tmp_path, sla)
-    src = model.basis(store.runs(db), "grid_shuffle")
-    gate2 = model.evaluate(
-        grid(), "grid_shuffle", src[0].config, sla, model.data("constants"), prices, instances, estimator="two-number"
+    src = basis_runs(store.runs(db), "grid_shuffle")
+    gate2 = evaluate(
+        grid(), "grid_shuffle", src[0].config, sla, data("constants"), prices, instances, estimator="two-number"
     )["decision"]
     assert gate2 == d and d.verdict == verdict
     assert f"{d.verdict}{f' {d.workers} workers' if d.verdict == 'test' else ''}: {d.why}" in out

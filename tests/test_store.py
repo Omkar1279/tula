@@ -7,8 +7,10 @@ import pytest
 from msgspec.structs import replace
 from typer.testing import CliRunner
 
-from tula import model, store
+from tula import store
 from tula.cli import app
+from tula.schema import data
+from tula.stage import estimate
 
 from samples import p, four, two
 
@@ -38,11 +40,11 @@ def test_a_job_needs_19_held_scores_for_its_own_bound(tmp_path):
             ),
         )
         own = store.residuals(db, p.job)
-        p50, p95 = model.estimate([p], p.config, model.data("constants"), own)
+        p50, p95 = estimate([p], p.config, data("constants"), own)
         expected = (
             math.exp(max(own))
             if len(own) >= 19
-            else math.exp(model.data("constants")["p95_log_residual"][p.shape()["class"]])
+            else math.exp(data("constants")["p95_log_residual"][p.shape()["class"]])
         )
         assert abs(p95 / p50 - expected) < 1e-9
 

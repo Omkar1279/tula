@@ -78,7 +78,7 @@ Some names look unused inside the repository but are part of the API. Keep:
 - the entry-point plugins (`SparkCollector`, `SparkAdapter`, `TomlPrices`);
 - the `plugins.py` Protocols;
 - `testing.py`;
-- every `model` function a benchmark imports, public or private;
+- every calculation function a benchmark imports, public or private;
 - `Stage` fields that only the stored profile reads.
 
 ## Coupling between files

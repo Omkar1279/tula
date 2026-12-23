@@ -10,8 +10,10 @@ import msgspec
 import pytest
 from msgspec.structs import replace
 
-from tula import model
-from tula.schema import WorkloadProfile
+from tula.cost import Billing, billed_terms, cost as cost_of, current_cost, economic_optimum
+from tula.decision import decide
+from tula.runtime import Range, two_number
+from tula.schema import WorkloadProfile, data
 
 from samples import MB, prices, constants, instances, profiles, grid, runs, example, numbers, four, two
 
@@ -23,12 +25,10 @@ def basis(config=four, minutes=70.0, repeats=1):
     return [replace(p, app_id=f"base{i}", config=config, runtime_s=minutes * MINUTE) for i in range(repeats)]
 
 
-def decide(runs, allowed, sla, fixed_forecast, **options):
-    """model.decide with a set forecast and margin."""
+def decide_with(runs, allowed, sla, fixed_forecast, **options):
+    """decide() with a set forecast and margin."""
     forecast, margin = fixed_forecast
-    return model.decide(
-        runs, allowed, sla, prices, model.data("constants"), forecast=forecast, margin=margin, **options
-    )
+    return decide(runs, allowed, sla, prices, data("constants"), forecast=forecast, margin=margin, **options)
 
 
 def fixed(p50_minutes: dict, bound=SHUFFLE_BOUND, seen=None):
@@ -38,7 +38,7 @@ def fixed(p50_minutes: dict, bound=SHUFFLE_BOUND, seen=None):
     def forecast(c):
         if seen is not None:
             seen.append(c)
-        return model.Range(*[p50_minutes[c.workers] * MINUTE] * 3)
+        return Range(*[p50_minutes[c.workers] * MINUTE] * 3)
 
     return forecast, math.exp(bound) - 1
 
@@ -46,22 +46,22 @@ def fixed(p50_minutes: dict, bound=SHUFFLE_BOUND, seen=None):
 def test_boundary_fixture_95_minutes_keeps_four_and_93_tests_two():
     """4 workers + a master at 70 min against 2 + a master forecast at 95 or 93 min, 120 min SLA."""
     assert 4 * 70 + 70 == 350 and 2 * 95 + 95 == 285  # node-minutes, the master priced like a worker
-    assert abs(1 - model.cost(two, 95 * MINUTE, prices) / model.cost(four, 70 * MINUTE, prices) - 0.186) < 1e-3
+    assert abs(1 - cost_of(two, 95 * MINUTE, prices) / cost_of(four, 70 * MINUTE, prices) - 0.186) < 1e-3
     assert abs(95 * math.exp(SHUFFLE_BOUND) - 121.86) < 0.01 and abs(93 * math.exp(SHUFFLE_BOUND) - 119.30) < 0.01
-    verdict, workers, _, _, rows, _ = decide(basis(), [2, 4, 6], 120 * MINUTE, fixed({6: 60, 4: 70, 2: 95}))
+    verdict, workers, _, _, rows, _ = decide_with(basis(), [2, 4, 6], 120 * MINUTE, fixed({6: 60, 4: 70, 2: 95}))
     assert (verdict, workers) == ("keep", 4) and rows[-1]["reason"] == "guarded runtime over the SLA"
-    verdict, workers, _, _, rows, _ = decide(basis(), [2, 4, 6], 120 * MINUTE, fixed({6: 60, 4: 70, 2: 93}))
+    verdict, workers, _, _, rows, _ = decide_with(basis(), [2, 4, 6], 120 * MINUTE, fixed({6: 60, 4: 70, 2: 93}))
     assert (verdict, workers) == ("test", 2) and rows[-1]["rank"] == 1 and rows[-1]["reason"] == ""
 
 
 def test_two_workers_cheaper_but_forecast_to_miss_the_deadline():
-    verdict, workers, _, _, rows, _ = decide(basis(), [2, 4], 120 * MINUTE, fixed({4: 70, 2: 125}, bound=0.0))
+    verdict, workers, _, _, rows, _ = decide_with(basis(), [2, 4], 120 * MINUTE, fixed({4: 70, 2: 125}, bound=0.0))
     assert (verdict, workers) == ("keep", 4) and rows[-1]["reason"] == "guarded runtime over the SLA"
 
 
 def test_four_workers_justified_by_the_guarded_runtime():
     """From six: two workers' guarded runtime is over the SLA, four's is inside it, so four is the count to test."""
-    verdict, workers, _, _, rows, _ = decide(
+    verdict, workers, _, _, rows, _ = decide_with(
         basis(replace(four, workers=6), 60), [2, 4, 6], 120 * MINUTE, fixed({6: 60, 4: 80, 2: 100})
     )
     assert (verdict, workers) == ("test", 4)
@@ -75,7 +75,7 @@ def test_four_workers_justified_by_the_guarded_runtime():
 def test_no_cheaper_count_is_pruned_before_it_is_priced():
     """Every allowed count gets a forecast and a trace row; the cheapest feasible smaller one wins. A larger count is
     priced as analysis and never tested (the worker-count analysis §7.7); before step 4 it had no row."""
-    verdict, workers, _, _, rows, _ = decide(
+    verdict, workers, _, _, rows, _ = decide_with(
         basis(replace(four, workers=6), 60), [2, 4, 6, 8], 120 * MINUTE, fixed({8: 50, 6: 60, 4: 70, 2: 80})
     )
     assert (verdict, workers) == ("test", 2) and [r["workers"] for r in rows] == [8, 6, 4, 2]
@@ -97,30 +97,33 @@ def test_a_candidate_that_outgrows_task_memory_is_rejected():
         replace(r, stages=[stage], extensions={"spark": {"coalesce": True, "parallelism_first": True}})
         for r in basis(replace(four, workers=8, shuffle_partition_bytes=64 * MB))
     ]
-    verdict, workers, _, _, rows, _ = decide(heavy, [4, 8], 120 * MINUTE, fixed({8: 30, 4: 40}))
+    verdict, workers, _, _, rows, _ = decide_with(heavy, [4, 8], 120 * MINUTE, fixed({8: 30, 4: 40}))
     assert (verdict, workers) == ("keep", 8) and rows[-1]["reason"] == "task memory"
 
 
 def test_the_deadline_equal_to_the_guarded_runtime_passes_and_one_second_over_fails():
     upper = 95 * MINUTE * math.exp(SHUFFLE_BOUND)
-    assert decide(basis(), [2, 4], upper, fixed({4: 70, 2: 95}))[:2] == ("test", 2)
-    assert decide(basis(), [2, 4], upper - 1, fixed({4: 70, 2: 95}))[:2] == ("keep", 4)
+    assert decide_with(basis(), [2, 4], upper, fixed({4: 70, 2: 95}))[:2] == ("test", 2)
+    assert decide_with(basis(), [2, 4], upper - 1, fixed({4: 70, 2: 95}))[:2] == ("keep", 4)
 
 
 def test_no_feasible_count_keeps_a_viable_current_one_and_refuses_otherwise():
-    assert decide(basis(), [2, 4], 75 * MINUTE, fixed({4: 70, 2: 100}, bound=0.0))[:2] == ("keep", 4)
-    assert decide(basis(), [2, 4], 60 * MINUTE, fixed({4: 70, 2: 100}))[:2] == ("no supported downsizing decision", 4)
+    assert decide_with(basis(), [2, 4], 75 * MINUTE, fixed({4: 70, 2: 100}, bound=0.0))[:2] == ("keep", 4)
+    assert decide_with(basis(), [2, 4], 60 * MINUTE, fixed({4: 70, 2: 100}))[:2] == (
+        "no supported downsizing decision",
+        4,
+    )
 
 
 def test_a_count_no_cheaper_than_the_baseline_is_rejected():
     """Two workers forecast at 3x the time cost more than four measured: not a saving."""
-    rows = decide(basis(), [2, 4], 10**6, fixed({4: 70, 2: 210}, bound=0.0)).rows
+    rows = decide_with(basis(), [2, 4], 10**6, fixed({4: 70, 2: 210}, bound=0.0)).rows
     assert rows[-1]["reason"] == "no cheaper than the baseline"
 
 
 def test_only_the_worker_count_changes():
     seen = []
-    decide(basis(replace(four, workers=6)), [2, 4, 6], 120 * MINUTE, fixed({6: 60, 4: 70, 2: 80}, seen=seen))
+    decide_with(basis(replace(four, workers=6)), [2, 4, 6], 120 * MINUTE, fixed({6: 60, 4: 70, 2: 80}, seen=seen))
     assert [c.workers for c in seen] == [6, 4, 2] and {replace(c, workers=6) for c in seen} == {
         replace(four, workers=6)
     }
@@ -129,25 +132,23 @@ def test_only_the_worker_count_changes():
 def test_master_and_worker_billing():
     """(workers + 1 master) x (machine + 4 vCPUs x fee) x billed seconds, per second after the first minute."""
     node = 0.194236 + 4 * 0.01
-    assert abs(model.cost(two, 3600, prices) - 3 * node) < 1e-12
-    assert abs(model.cost(four, 90, prices) - 5 * node * 90 / 3600) < 1e-12
-    assert model.cost(four, 30, prices) == model.cost(four, 60, prices)
+    assert abs(cost_of(two, 3600, prices) - 3 * node) < 1e-12
+    assert abs(cost_of(four, 90, prices) - 5 * node * 90 / 3600) < 1e-12
+    assert cost_of(four, 30, prices) == cost_of(four, 60, prices)
 
 
 def test_a_missing_price_is_inspect_only_and_no_sla_is_an_estimate_without_a_trial():
     """Supersedes 'insufficient evidence' for both (the worker-count analysis §9.4): a missing input is the only
     non-answer, and without a limit the cost curve and the cheapest count are given, with no trial."""
     unpriced = {**prices, "machines": {}}
-    d = model.decide(
-        basis(), [2, 4], 120 * MINUTE, unpriced, model.data("constants"), forecast=fixed({4: 70, 2: 93})[0]
-    )
+    d = decide(basis(), [2, 4], 120 * MINUTE, unpriced, data("constants"), forecast=fixed({4: 70, 2: 93})[0])
     assert (d.verdict, d.workers, d.rows, d.analysis) == (
         "inspect only",
         4,
         [],
         {},
     ) and "no price for n2-standard-4" in d.why
-    d = decide(basis(), [2, 4], None, fixed({4: 70, 2: 93}))
+    d = decide_with(basis(), [2, 4], None, fixed({4: 70, 2: 93}))
     assert (d.verdict, d.workers, len(d.rows), d.analysis["optimum"]) == ("estimate only", 4, 2, 2)
     assert "no runtime limit (SLA): the cheapest allowed count is 2 workers" in d.why
 
@@ -156,8 +157,8 @@ def test_no_scores_are_needed_and_own_scores_change_nothing_yet():
     """Supersedes the gate that withheld a decision without the job's own 19 scores (the worker-count analysis §9.4):
     the grid margin decides from the first run. Own scores are reported, not used, until step 8 filters them by model
     version."""
-    user = lambda sla, p50s, own=(): model.decide(
-        basis(), [2, 4], sla, prices, model.data("constants"), list(own), forecast=fixed(p50s)[0]
+    user = lambda sla, p50s, own=(): decide(
+        basis(), [2, 4], sla, prices, data("constants"), list(own), forecast=fixed(p50s)[0]
     )
     assert user(120 * MINUTE, {4: 70, 2: 93})[:2] == ("test", 2)
     with_scores = user(120 * MINUTE, {4: 70, 2: 93}, [0.3] * 19)
@@ -172,22 +173,19 @@ def test_input_order_never_changes_a_decision():
         r for r in grid() if r.job == "grid_shuffle" and r.config.workers == 6 and r.config.input_split_bytes == 64 * MB
     ]
     for estimator in ("two-number", "stage"):
-        once = model.decide(runs, [2, 4, 6], 100.0, prices, model.data("constants"), (), instances, estimator=estimator)
+        once = decide(runs, [2, 4, 6], 100.0, prices, data("constants"), (), instances, estimator=estimator)
         for seed in range(5):
             shuffled, allowed = (
                 random.Random(seed).sample(runs, len(runs)),
                 random.Random(seed).sample([2, 4, 6, 6, 2], 5),
             )
             assert (
-                model.decide(
-                    shuffled, allowed, 100.0, prices, model.data("constants"), (), instances, estimator=estimator
-                )
-                == once
+                decide(shuffled, allowed, 100.0, prices, data("constants"), (), instances, estimator=estimator) == once
             )
 
 
 anywhere = {**prices, "min_workers": 1}  # contiguous counts from one worker, for the closed forms
-WINDOW, LIFECYCLE = model.Billing("window"), model.Billing("lifecycle", overhead_s=275.0)
+WINDOW, LIFECYCLE = Billing("window"), Billing("lifecycle", overhead_s=275.0)
 SETS = {"contiguous": range(1, 41), "2, 4, 6": (2, 4, 6), "even": range(2, 41, 2), "gapped": (1, 3, 4, 9, 10, 17, 30)}
 
 
@@ -290,7 +288,7 @@ def test_the_bracket_rule_matches_enumeration_on_restricted_counts():
 
 @pytest.mark.parametrize(
     "billing, price_file",
-    [(WINDOW, anywhere), (model.Billing(), prices), (LIFECYCLE, prices)],
+    [(WINDOW, anywhere), (Billing(), prices), (LIFECYCLE, prices)],
     ids=["window", "window+min, the CLI's default", "lifecycle 275 s"],
 )
 def test_decide_matches_brute_force_on_every_grid_run(billing, price_file):
@@ -299,7 +297,7 @@ def test_decide_matches_brute_force_on_every_grid_run(billing, price_file):
     no float near-tie occurs. The optimum is the cheapest count at the point estimate with no margin; the trial the
     cheapest smaller count at the range end with the grid margin; N_SLA and N_econ as in the worker-count analysis
     §7.5."""
-    ovh, minimum = model.billed_terms(billing, price_file)
+    ovh, minimum = billed_terms(billing, price_file)
     for p in runs:
         s, n0, W, F, _, _ = numbers(p)
         T0, Ws, Fs, allowed = Q(p.runtime_s), Q(W) / s, Q(F) / s, range(1, 3 * n0 + 1)
@@ -312,9 +310,7 @@ def test_decide_matches_brute_force_on_every_grid_run(billing, price_file):
         B = T0 - Ws / n0
         for f in (None, 0.9, 1.1, 1.5, 2.5, 4.0):
             sla = None if f is None else Q(round(f * p.runtime_s, 1))
-            d = model.decide(
-                [p], list(allowed), None if sla is None else float(sla), price_file, constants, billing=billing
-            )
+            d = decide([p], list(allowed), None if sla is None else float(sla), price_file, constants, billing=billing)
             C0 = bill(n0, T0)
             assert d.analysis["optimum"] == brute(point, rate, sla, usable, n0, Q(ovh), Q(minimum))
             assert d.analysis["n_sla"] == (
@@ -355,7 +351,7 @@ def test_the_optimum_is_the_bracket_of_n_econ_without_a_limit():
     for p in runs:
         for billing in (WINDOW, LIFECYCLE):
             for name, allowed in SETS.items():
-                d = model.decide([p], list(allowed), None, anywhere, constants, billing=billing)
+                d = decide([p], list(allowed), None, anywhere, constants, billing=billing)
                 rows = {r["workers"]: r for r in d.rows}
                 cost = lambda n: (d.analysis["baseline_cost"] if n == p.config.workers else rows[n]["cost_point"], n)
                 assert d.analysis["optimum"] == bracket(d.analysis["n_econ"] ** 2, sorted(rows), cost), (p.app_id, name)
@@ -396,7 +392,7 @@ def test_worked_example_from_one_log(billing, c0, n_econ, rows):
     """One run, no scores, SLA 85 s: the optimum is 2 workers at the point estimate; the trial at the grid margin is 4,
     whose guarded runtime, 71.9 s, meets the SLA but not break-even; the range end with no margin picks 3."""
     allowed = [2, 3, 4, 5, 6, 8, 12]
-    d = model.decide([example], allowed, 85.0, prices, constants, billing=billing)
+    d = decide([example], allowed, 85.0, prices, constants, billing=billing)
     assert (d.verdict, d.workers, d.analysis["optimum"], d.analysis["n_sla"]) == ("test", 4, 2, 2)
     assert round(d.analysis["baseline_cost"], 5) == c0 and round(d.analysis["n_econ"], 2) == n_econ
     got = {r["workers"]: r for r in d.rows}
@@ -415,21 +411,21 @@ def test_worked_example_from_one_log(billing, c0, n_econ, rows):
         "current count",
         "guarded runtime over the SLA",
     ]
-    assert model.decide([example], allowed, 85.0, prices, constants, billing=billing, margin=0.0)[:2] == ("test", 3)
+    assert decide([example], allowed, 85.0, prices, constants, billing=billing, margin=0.0)[:2] == ("test", 3)
     for r in d.rows:  # complete, from the first log
         assert None not in [v for k, v in r.items() if k not in ("break_even", "cost_slack", "rank")]
 
 
 def test_scores_change_no_estimate():
     """The mathematics is the same with or without the job's own scores; only the evidence line notes them."""
-    plain = model.decide([example], [2, 3, 4, 6], 85.0, prices, constants, billing=WINDOW)
-    scored = model.decide([example], [2, 3, 4, 6], 85.0, prices, constants, [0.1] * 25, billing=WINDOW)
+    plain = decide([example], [2, 3, 4, 6], 85.0, prices, constants, billing=WINDOW)
+    scored = decide([example], [2, 3, 4, 6], 85.0, prices, constants, [0.1] * 25, billing=WINDOW)
     assert plain[:3] == scored[:3] and plain.rows == scored.rows and plain.analysis == scored.analysis
     assert "level C" not in plain.evidence and "own 25 scores would give level C" in scored.evidence
 
 
 def test_every_rejected_count_says_why():
-    rows = model.decide([example], [1, 2, 4, 8], 85.0, prices, constants, max_vcpus=28, billing=WINDOW).rows
+    rows = decide([example], [1, 2, 4, 8], 85.0, prices, constants, max_vcpus=28, billing=WINDOW).rows
     assert {r["workers"]: r["reason"] for r in rows} == {
         8: "vCPU quota",
         6: "current count",
@@ -445,7 +441,7 @@ def test_no_fixed_time_makes_more_workers_the_optimum_but_never_a_trial():
     largest allowed count, which is outside the trial scope: keep."""
     s, n0, W, F, _, _ = numbers(example)
     flat = replace(example, runtime_s=(W + F) / (s * n0), stages=[replace(x, first_wave_s=0.0) for x in example.stages])
-    d = model.decide([flat], [2, 4, 6, 8, 12], 1000.0, prices, constants, billing=WINDOW)
+    d = decide([flat], [2, 4, 6, 8, 12], 1000.0, prices, constants, billing=WINDOW)
     assert (d.verdict, d.analysis["optimum"], d.analysis["fixed_s"], d.analysis["n_econ"]) == (
         "keep",
         12,
@@ -458,17 +454,17 @@ def test_no_fixed_time_makes_more_workers_the_optimum_but_never_a_trial():
 def test_no_work_makes_the_fewest_workers_the_optimum():
     """W = F = 0: cost increases; there is no positive continuous minimizer on the open domain."""
     idle = replace(example, stages=[replace(x, tasks_done=0) for x in example.stages])
-    d = model.decide([idle], [2, 4, 6], 85.0, prices, constants, billing=WINDOW)
+    d = decide([idle], [2, 4, 6], 85.0, prices, constants, billing=WINDOW)
     assert (d.verdict, d.workers, d.analysis["optimum"], d.analysis["n_econ"]) == ("test", 2, 2, None)
     assert d.analysis["economic_shape"] == "increasing"
     assert {r["point"] for r in d.rows} == {example.runtime_s}
 
 
 def test_a_limit_at_or_under_the_fixed_time_is_met_by_no_count():
-    d = model.decide([example], [2, 4, 6, 8, 12, 24], 30.0, prices, constants, billing=WINDOW)  # B is 30.5 s
+    d = decide([example], [2, 4, 6, 8, 12, 24], 30.0, prices, constants, billing=WINDOW)  # B is 30.5 s
     assert (d.verdict, d.analysis["n_sla"], d.analysis["optimum"]) == ("no supported downsizing decision", None, None)
     assert d.why.endswith("no allowed count meets it at the point estimate")
-    over = model.decide([example], [2, 4, 6, 8, 12], 44.0, prices, constants, billing=WINDOW)  # T₀ = 45.2 s
+    over = decide([example], [2, 4, 6, 8, 12], 44.0, prices, constants, billing=WINDOW)  # T₀ = 45.2 s
     assert (over.verdict, over.analysis["n_sla"]) == ("no supported downsizing decision", 8)
     assert over.why.endswith("at the point estimate 8 workers would meet it")
 
@@ -485,11 +481,11 @@ def test_where_the_billing_minimum_binds_the_closed_form_does_not_decide():
             for x in example.stages
         ],
     )
-    d = model.decide([short], list(range(2, 13)), None, prices, constants)
+    d = decide([short], list(range(2, 13)), None, prices, constants)
     assert d.analysis["optimum"] == 2 and round(d.analysis["n_econ"], 1) == 10.7 and "window+min" in d.evidence
     # 114 / (60 − 1): it brackets 2
     assert round(d.analysis["n_econ_billed"], 2) == 1.93 and d.analysis["minimum_binds"]
-    assert model.decide([short], list(range(2, 13)), None, prices, constants, billing=WINDOW).analysis["optimum"] == 11
+    assert decide([short], list(range(2, 13)), None, prices, constants, billing=WINDOW).analysis["optimum"] == 11
 
 
 def test_inputs_decide_cannot_use_are_inspect_only():
@@ -507,19 +503,19 @@ def test_inputs_decide_cannot_use_are_inspect_only():
         "can't run": [replace(example, runtime_s=(W + F / 2) / (s * n0))],
     }
     for why, rs in cases.items():
-        d = model.decide(rs, [2, 4], 85.0, prices, constants)
+        d = decide(rs, [2, 4], 85.0, prices, constants)
         assert d.verdict == "inspect only" and why in d.why and d.rows == [] and d.analysis == {}
     assert (
         "no price for m9-unknown"
-        in model.decide([example], [2], 85.0, prices, constants, billing=model.Billing(master="m9-unknown")).why
+        in decide([example], [2], 85.0, prices, constants, billing=Billing(master="m9-unknown")).why
     )
-    for bad in ({"estimator": "magic"}, {"margin": -0.1}, {"billing": model.Billing("lifecycle")}):
+    for bad in ({"estimator": "magic"}, {"margin": -0.1}, {"billing": Billing("lifecycle")}):
         with pytest.raises(ValueError):
-            model.decide([example], [2], 85.0, prices, constants, **bad)
+            decide([example], [2], 85.0, prices, constants, **bad)
 
 
 def test_the_current_count_is_always_the_baseline():
-    d = model.decide([example], [], 85.0, prices, constants, billing=WINDOW)
+    d = decide([example], [], 85.0, prices, constants, billing=WINDOW)
     (row,) = d.rows
     assert (d.verdict, d.why, row["reason"], row["saving"]) == (
         "keep",
@@ -527,7 +523,7 @@ def test_the_current_count_is_always_the_baseline():
         "current count",
         0.0,
     )
-    assert d.analysis["baseline_cost"] == model.current_cost([example], prices, WINDOW) == row["cost"]
+    assert d.analysis["baseline_cost"] == current_cost([example], prices, WINDOW) == row["cost"]
 
 
 def test_exact_ties_go_to_the_lower_guarded_runtime_then_the_smaller_change():
@@ -538,14 +534,14 @@ def test_exact_ties_go_to_the_lower_guarded_runtime_then_the_smaller_change():
         "platform_fee_per_vcpu_hour": 0.0,
         "machines": {**prices["machines"], "n2-standard-4": {**prices["machines"]["n2-standard-4"], "per_hour": 0.0}},
     }
-    flat = lambda c: model.Range(*[30.0] * 3)
-    d = model.decide(
+    flat = lambda c: Range(*[30.0] * 3)
+    d = decide(
         [replace(example, runtime_s=40.0)],
         [2, 4],
         60.0,
         free,
         constants,
-        billing=model.Billing("window", master="n2-standard-8"),
+        billing=Billing("window", master="n2-standard-8"),
         forecast=flat,
     )
     assert (d.verdict, d.workers, [r["rank"] for r in d.rows]) == ("test", 4, [None, 1, 2])
@@ -558,9 +554,9 @@ def test_every_forecast_config_differs_from_now_in_its_workers_only():
 
     def forecast(n):
         seen.append(n)
-        return model.two_number(example, n.workers)
+        return two_number(example, n.workers)
 
-    d = model.decide([example], [1, 2, 3, 4, 5, 8, 12], 85.0, prices, constants, forecast=forecast)
+    d = decide([example], [1, 2, 3, 4, 5, 8, 12], 85.0, prices, constants, forecast=forecast)
     assert sorted(n.workers for n in seen) == [2, 3, 4, 5, 6, 8, 12] and d.verdict == "test"
     assert all(n == replace(example.config, workers=n.workers) for n in seen)
     assert "a supplied forecast" in d.evidence
@@ -580,7 +576,7 @@ def test_every_forecast_config_differs_from_now_in_its_workers_only():
     ],
 )
 def test_economic_zero_boundaries(A, D, r, expected):
-    assert model.economic_optimum(A, D, r) == expected
+    assert economic_optimum(A, D, r) == expected
     C = lambda n: (n + r) * (D + A / n)
     assert min((1, 2, 4), key=C) == (4 if expected[1] == "decreasing" else 1)
 
@@ -589,17 +585,17 @@ def test_billing_minimum_counterexample():
     A, B, r, overhead, minimum = 128, 1, 1, 1, 60
     allowed = [2, 4, 6, 8]
     C = lambda n: (n + r) * max(B + overhead + Q(A, n), minimum)
-    assert model.economic_optimum(A, B + overhead, r) == (8, "interior")
+    assert economic_optimum(A, B + overhead, r) == (8, "interior")
     assert bracket(64, allowed, C) == 8
     assert [C(n) for n in allowed] == [198, 300, 420, 540]
-    optimum, _ = model.economic_optimum(A, B + overhead, r, minimum)
+    optimum, _ = economic_optimum(A, B + overhead, r, minimum)
     assert optimum == pytest.approx(128 / 58)
     assert bracket(Q(128, 58) ** 2, allowed, C) == min(allowed, key=C) == 2
     # Exercise the actual library with a one-stage profile yielding exactly A=128, B=1.
     s, n0, *_ = numbers(example)
     stage = replace(example.stages[0], tasks_done=1, task_time_s=[1, 1, 1, 128 * s], first_wave_s=0)
     p = replace(example, runtime_s=1 + 128 / n0, stages=[stage])
-    d = model.decide([p], allowed, 1000, prices, constants, margin=0, billing=model.Billing("lifecycle", overhead_s=1))
+    d = decide([p], allowed, 1000, prices, constants, margin=0, billing=Billing("lifecycle", overhead_s=1))
     assert d.analysis["n_econ"] == 8 and d.analysis["optimum"] == d.workers == 2
     assert d.analysis["n_econ_billed"] == pytest.approx(128 / 58)
 
@@ -623,13 +619,13 @@ def test_minimum_aware_bracket_matches_enumeration():
             feasible = [n for n in allowed if D + A / n <= D + A / 3]
             if feasible:
                 assert C(bracket(corrected_sq, feasible, C)) == min(map(C, feasible))
-    assert model.economic_optimum(12, 0, 0, 6) == (2, "flat through kink")
-    assert model.economic_optimum(12, 0, 1, 6) == (2, "interior")
-    assert model.economic_optimum(0, 0, 0, 6) == (None, "increasing")
+    assert economic_optimum(12, 0, 0, 6) == (2, "flat through kink")
+    assert economic_optimum(12, 0, 1, 6) == (2, "interior")
+    assert economic_optimum(0, 0, 0, 6) == (None, "increasing")
 
 
 def test_zero_runtime_and_workers_never_select_zero():
     idle = replace(example, runtime_s=0, stages=[])
-    d = model.decide([idle], [0, 2, 4, 6], 1, prices, constants, billing=WINDOW)
+    d = decide([idle], [0, 2, 4, 6], 1, prices, constants, billing=WINDOW)
     assert d.workers > 0 and d.analysis["n_econ"] is None and d.analysis["economic_shape"] == "flat"
     assert next(r for r in d.rows if r["workers"] == 0)["point"] is None

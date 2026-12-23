@@ -7,8 +7,8 @@ Optimise only what a measurement on real data shows is slow, and change no numbe
 1. **Measure the suite.** Run `uv run --frozen pytest --durations=15`. Note the slowest tests, and what library code they spend their time in.
 2. **Profile the paths that matter:**
    - **Parsing:** `spark.collect` over the logs in `tests/fixtures/eventlogs/` (plain and zstd, rolling) and `examples/demo/logs/`, and over the larger private grids when they are present (the maintainer's private notes, see CLAUDE.md, say where).
-   - **Deciding:** `model.decide` over the grid's 81 runs, which are in `benchmarks/results/dataproc-grid-n2.json`.
-   - **Replaying:** `model.backtest` on that grid, and any private replays present.
+   - **Deciding:** `decision.decide` over the grid's 81 runs, which are in `benchmarks/results/dataproc-grid-n2.json`.
+   - **Replaying:** `evaluation.backtest` on that grid, and any private replays present.
 
    Use `python -m cProfile -s cumtime` and `time.perf_counter`, and take the best of three runs.
 3. **Choose a target.** Pick only a function that is at least 10% of its path's time, and say what the profile shows for it.

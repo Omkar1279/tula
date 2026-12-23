@@ -5,15 +5,16 @@ from pathlib import Path
 import msgspec
 from msgspec.structs import replace
 
-from tula import model, spark
-from tula.schema import WorkloadProfile
+from tula import spark
+from tula.runtime import MIN_COMPLETENESS
+from tula.schema import WorkloadProfile, data
 
 ROOT = Path(__file__).parents[1]
 FIXTURES = Path(__file__).parent / "fixtures"
 LOGS = FIXTURES / "eventlogs"
 MB = 2**20
-prices, constants = model.data("prices/gcp-us-central1"), model.data("constants")
-instances = model.data("instances/gcp")
+prices, constants = data("prices/gcp-us-central1"), data("constants")
+instances = data("instances/gcp")
 
 
 def profiles(version: str) -> dict:
@@ -38,7 +39,7 @@ two = replace(four, workers=2)
 GRID = ROOT / "benchmarks/results/dataproc-grid-n2.json"
 grid = lambda: msgspec.json.decode(GRID.read_bytes(), type=list[WorkloadProfile])
 # without the warm-up job
-runs = [p for p in grid() if p.job.startswith("grid_") and p.completeness >= model.MIN_COMPLETENESS]
+runs = [p for p in grid() if p.job.startswith("grid_") and p.completeness >= MIN_COMPLETENESS]
 # shuffle, 6 workers, the worker-count analysis §7.1
 example = next(p for p in runs if p.app_id == "application_1797605853235_0003")
 

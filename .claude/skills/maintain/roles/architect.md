@@ -10,7 +10,7 @@ Before touching any line inside a function, check that every module, abstraction
    - `decision` imports those four, and `evaluation` imports them and `decision`.
    - `spark` imports `schema` and `stage`; `store` imports `schema` and `runtime`.
    - `report` imports the calculation modules and `schema`, never `store`.
-   - `cli` may import everything but `model`, and nothing imports `cli`.
+   - `cli` may import everything, and nothing imports `cli`.
 3. **Look for the same logic in two places.** Search for it across `src/`, `tests/` and `benchmarks/`.
    - A benchmark that re-implements a library rule must say why, for example "the rule before decide()", or call the library instead.
 4. **Inline thin wrappers.** Inline a function, lambda or class that only forwards to another, or that has one caller and names no concept. Keep it when it is public API, a plugin seam or a documented formula (see invariants.md).

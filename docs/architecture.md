@@ -30,7 +30,6 @@ All of them are in `src/tula/`. Read them in this order:
 | `stage.py` | The experimental stage estimator, and the memory check that `decide()` uses |
 | `evaluation.py` | Judges estimates and decisions on saved runs, for `accuracy --research` and the benchmarks |
 | `plugins.py`, `testing.py` | The plugin interfaces, and the checks a plugin's own tests call |
-| `model.py` | Re-exports the calculation modules' names for benchmarks and notebooks; `src/` never imports it |
 
 Imports point one way: `schema` imports nothing from Tula, the calculations never import `store`, `report` or `cli`, and nothing imports `cli`.
 

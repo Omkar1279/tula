@@ -35,7 +35,6 @@ line-length = 120
 [tool.ruff.lint.per-file-ignores]
 "{tests,benchmarks,examples}/**" = ["I001"]  # one group per line: `import json, math, re`
 "{tests,benchmarks}/**" = ["B023"]  # lambdas built and called within one loop iteration
-"src/tula/model.py" = ["F401"]  # its imports are its exports
 
 [tool.ruff.lint.flake8-bugbear]
-extend-immutable-calls = ["tula.cost.Billing", "tula.model.Billing"]  # a NamedTuple, so safe as a default
+extend-immutable-calls = ["tula.cost.Billing"]  # a NamedTuple, so safe as a default
