@@ -8,7 +8,7 @@ import numpy as np
 from msgspec.structs import replace
 
 from .cost import Billing, billed_terms, break_even, cost, current_cost, economic_optimum, rate
-from .runtime import Range, floor, median_range, task_seconds, two_number
+from .runtime import Range, floor, median_range, task_seconds
 from .schema import Config, WorkloadProfile
 from .stage import conformal, estimate, fits_memory
 
@@ -39,28 +39,25 @@ class Decision(NamedTuple):
     analysis: dict  # the mathematics without the trial policy (docs/model.md); empty for 'inspect only'
 
 
-def _economics(runs: list[WorkloadProfile], c: Config, prices: dict, billing: Billing, rows: list[dict]) -> dict:
-    """decide()'s closed-form analysis for two_number() on the job's own runs: the medians of B, A = W/s and the
-    chain floor, r = master price / worker price, and N_econ without and with the billing minimum."""
-    s = c.executors_per_node * c.cores_per_executor
-    overhead, minimum = billed_terms(billing, prices)
-    A = float(np.median([task_seconds(p)[0] / s for p in runs]))
-    B = float(np.median([p.runtime_s - task_seconds(p)[0] / (s * c.workers) for p in runs]))
-    masters = rate(replace(c, workers=0), prices, billing.master)
-    r = masters / (rate(replace(c, workers=1), prices, billing.master) - masters)
-    n_econ, trend = economic_optimum(A, B + overhead, r)
-    billed_econ, billed_trend = economic_optimum(A, B + overhead, r, minimum)
-    return {
-        "fixed_s": B,
-        "work_s": A,
-        "price_ratio": r,
-        "n_econ": n_econ,
-        "economic_shape": trend,
-        "floor_s": float(np.median([floor(p) for p in runs])),
-        "n_econ_billed": billed_econ,
-        "billed_economic_shape": billed_trend,
-        "minimum_binds": any(x["point"] is not None and x["point"] + overhead < minimum for x in rows),
-    }
+class _Case(NamedTuple):
+    """What every count is judged on."""
+
+    runs: list[WorkloadProfile]
+    baseline: float  # C₀, the cost every candidate must beat
+    forecast: Callable[[Config], Range]
+    factor: float  # 1 + the margin on the SLA check
+    sla: float | None
+    max_vcpus: int | None
+    prices: dict
+    billing: Billing
+    guard_cost: bool
+
+    @property
+    def now(self) -> Config:
+        return self.runs[0].config
+
+    def cost(self, c: Config, seconds: float) -> float:
+        return cost(c, seconds, self.prices, self.billing)
 
 
 def decide(
@@ -104,52 +101,175 @@ def decide(
     it never inflates the measured baseline."""
     if max_vcpus is not None and max_vcpus < 1:
         raise ValueError("max_vcpus must be a positive integer")
-    if not runs:
-        return Decision("inspect only", 0, "no complete run of the job: ingest its event logs first", "", [], {})
-    c, cls = runs[0].config, runs[0].shape()["class"]
-    if any(p.config != c for p in runs):
-        return Decision("inspect only", c.workers, "the runs are at more than one config", "", [], {})
-    if rate(c, prices, billing.master) is None:
-        return Decision(
-            "inspect only",
-            c.workers,
-            f"no price for {billing.master or c.instance_type} in {prices['source']}",
-            "",
-            [],
-            {},
-        )
+    if why := _unusable(runs, prices, billing):
+        return Decision("inspect only", runs[0].config.workers if runs else 0, why, "", [], {})
     if margin is not None and margin < 0:
         raise ValueError(f"margin {margin} is negative")
-    analytic = forecast is None and estimator == "two-number"
-    if forecast is not None:
-        method = "a supplied forecast"
-    elif analytic:
+    analytic, method = forecast is None and estimator == "two-number", "a supplied forecast"
+    if forecast is None:
+        forecast, method = _forecaster(estimator, runs, prices, constants, instances)
+    if analytic:
         try:
-            for p in runs:
-                two_number(p, c.workers)
-        except ValueError as e:
-            return Decision("inspect only", c.workers, str(e), "", [], {})
-        forecast = lambda n: median_range(runs, n.workers)
-        method = "two-number estimate"
-    elif estimator == "stage":
-        forecast = lambda n: Range(*[estimate(runs, n, constants, (), instances, prices["machines"])[0]] * 3)
-        method = "stage forecast"
-    else:
-        raise ValueError(f"unknown estimator {estimator!r}: two-number or stage")
-    factor = math.exp(constants["p95_log_residual"][cls]) if margin is None else 1 + margin
+            forecast(runs[0].config)
+        except ValueError as e:  # runs the two-number estimate can't use
+            return Decision("inspect only", runs[0].config.workers, str(e), "", [], {})
+
+    preset = constants["p95_log_residual"]
+    factor = math.exp(preset[runs[0].shape()["class"]]) if margin is None else 1 + margin
+    baseline = current_cost(runs, prices, billing)
+    case = _Case(runs, baseline, forecast, factor, sla, max_vcpus, prices, billing, guard_cost)
+    rows = [_row(case, w) for w in sorted({*allowed, case.now.workers}, reverse=True)]
+    eligible = _rank(case, rows)
+    analysis = _analysis(case, rows)
+    if analytic:
+        analysis.update(_economics(runs, case.now, prices, billing, rows))
+    verdict, workers, why = _verdict(case, rows, eligible, analysis)
+    return Decision(verdict, workers, why, "; ".join(_evidence(case, margin, method, own)), rows, analysis)
+
+
+def _unusable(runs: list[WorkloadProfile], prices: dict, billing: Billing) -> str | None:
+    """Why no decision can be made from these runs, whatever the estimator."""
+    if not runs:
+        return "no complete run of the job: ingest its event logs first"
+    c = runs[0].config
+    if any(p.config != c for p in runs):
+        return "the runs are at more than one config"
+    if rate(c, prices, billing.master) is None:
+        return f"no price for {billing.master or c.instance_type} in {prices['source']}"
+    return None
+
+
+def _forecaster(
+    estimator: str, runs: list[WorkloadProfile], prices: dict, constants: dict, instances: dict | None
+) -> tuple[Callable[[Config], Range], str]:
+    """The named estimator as a function of the config, and what the evidence calls it."""
+    if estimator == "two-number":
+        return lambda c: median_range(runs, c.workers), "two-number estimate"
+    if estimator == "stage":
+        point = lambda c: estimate(runs, c, constants, (), instances, prices["machines"])[0]
+        return lambda c: Range(*[point(c)] * 3), "stage forecast"
+    raise ValueError(f"unknown estimator {estimator!r}: two-number or stage")
+
+
+def _row(case: _Case, workers: int) -> dict:
+    """One count's forecast, costs and margins, and the first check it fails."""
+    c, sla, current = replace(case.now, workers=workers), case.sla, workers == case.now.workers
+    row = {"workers": workers, **dict.fromkeys(_ROW_KEYS)}
+    if not current and workers < max(1, case.prices["min_workers"]):
+        return {**row, "reason": f"platform minimum: {case.prices['min_workers']} workers"}
+    t = case.forecast(c)
+    guarded = t.high * case.factor
+    spent = case.cost(c, guarded if case.guard_cost else t.high)
+    slowest = None if current else break_even(case.baseline, c, case.prices, case.billing)
+    row.update(
+        point=t.point,
+        low=t.low,
+        high=t.high,
+        guarded=guarded,
+        cost=spent,
+        cost_point=case.cost(c, t.point),
+        saving=case.baseline - spent,
+        break_even=slowest,
+        sla_slack=None if sla is None or t.high == 0 else sla / t.high - 1,
+        cost_slack=None if slowest is None or t.high == 0 else slowest / t.high - 1,
+        # It meets the SLA guarded, but costs no less than now.
+        loses_saving=(not current and sla is not None and guarded <= sla and case.cost(c, guarded) >= case.baseline),
+    )
+    return {**row, "reason": _rejection(case, c, guarded, spent)}
+
+
+def _rejection(case: _Case, c: Config, guarded: float, spent: float) -> str:
+    """The first check a count fails, in the policy's order; empty when it passes them all."""
+    if c.workers == case.now.workers:
+        return "current count"
+    if not all(fits_memory(p, c) for p in case.runs):
+        return "task memory"
+    vcpus = (c.workers + case.prices["master_nodes"]) * case.prices["machines"][c.instance_type]["vcpu"]
+    if case.max_vcpus and vcpus > case.max_vcpus:
+        return "vCPU quota"
+    if case.sla is not None and guarded > case.sla:
+        return "guarded runtime over the SLA"
+    if spent >= case.baseline:
+        return "no cheaper than the baseline"
+    if c.workers > case.now.workers:
+        return "more workers than now: outside the trial scope"
+    return ""
+
+
+def _rank(case: _Case, rows: list[dict]) -> list[dict]:
+    """The rows that pass every check, best first, each given its rank."""
+    eligible = [r for r in rows if not r["reason"]]
+    eligible.sort(key=lambda r: (r["cost"], r["guarded"], case.now.workers - r["workers"]))
+    for i, r in enumerate(eligible, 1):
+        r["rank"] = i
+    return eligible
+
+
+def _analysis(case: _Case, rows: list[dict]) -> dict:
+    """The mathematics without the trial policy: the cheapest and the smallest count that meet the SLA at the point
+    estimate with no margin."""
+    now = case.now.workers
+    fits = [r for r in rows if r["point"] is not None and not r["reason"].startswith(RESOURCE)]
+    meets = [r for r in fits if case.sla is None or r["point"] <= case.sla]
+    cheapest = lambda r: (
+        case.baseline if r["workers"] == now else r["cost_point"],
+        r["point"],
+        abs(r["workers"] - now),
+        r["workers"],
+    )
+    best = min(meets, key=cheapest, default=None)
+    return {
+        "baseline_cost": case.baseline,
+        "runtime_s": float(np.median([p.runtime_s for p in case.runs])),
+        "optimum": best and best["workers"],
+        "margin": case.factor - 1,
+        "n_sla": min((r["workers"] for r in meets), default=None) if case.sla is not None else None,
+    }
+
+
+def _verdict(case: _Case, rows: list[dict], eligible: list[dict], analysis: dict) -> tuple[str, int, str]:
+    """The verdict, the count it names and why."""
+    now, runtime = case.now.workers, analysis["runtime_s"]
+    if case.sla is None:
+        why = (
+            f"no runtime limit (SLA): the cheapest allowed count is {analysis['optimum']} workers at the point "
+            "estimate; give a limit for a trial"
+        )
+        return "estimate only", now, why
+    if runtime > case.sla:
+        meets = "no allowed count meets it at the point estimate"
+        if analysis["n_sla"]:
+            meets = f"at the point estimate {analysis['n_sla']} workers would meet it"
+        why = f"the current count's median runtime, {runtime:.0f}s, is over the {case.sla:.0f}s limit; {meets}"
+        return "no supported downsizing decision", now, why
+    if eligible:
+        pick, why = eligible[0], "the cheapest smaller count whose guarded runtime meets the limit"
+        if pick["loses_saving"]:
+            why += (
+                f"; at its guarded runtime, {pick['guarded']:.0f}s, it would cost no less than now: the margin "
+                "protects the limit, not the saving"
+            )
+        return "test", pick["workers"], why
+    if any(r["workers"] < now for r in rows):
+        return "keep", now, "no smaller count passes every check"
+    return "keep", now, "no allowed count is below the current one"
+
+
+def _evidence(case: _Case, margin: float | None, method: str, own: list[float]) -> list[str]:
+    """What the decision rests on: the trial policy, the estimate and the billing basis."""
     if margin is None:
         policy = (
-            f"level B: the range end, with the grid margin +{factor - 1:.1%} for {cls} jobs on the SLA check "
+            f"the grid margin +{case.factor - 1:.1%} for {case.runs[0].shape()['class']} jobs on the SLA check "
             "(empirical, fitted in-sample on one Dataproc grid)"
         )
     else:
-        policy = f"level B: the range end, with a stated margin +{margin:.1%} on the SLA check"
+        policy = f"a stated margin +{margin:.1%} on the SLA check"
     evidence = [
-        policy,
-        f"cost at the {'guarded runtime' if guard_cost else 'range end'}",
+        f"level B: the range end, with {policy}",
+        f"cost at the {'guarded runtime' if case.guard_cost else 'range end'}",
         "guarded runtime is not a calibrated p95",
         method,
-        f"billing {billing.basis}",
+        f"billing {case.billing.basis}",
     ]
     q = conformal(own)
     if q is not None:
@@ -157,109 +277,28 @@ def decide(
             f"the job's own {len(own)} scores would give level C at +{math.exp(q) - 1:.1%}, unused until "
             "they are filtered by model version"
         )
+    return evidence
 
-    baseline, now = current_cost(runs, prices, billing), float(np.median([p.runtime_s for p in runs]))
-    vcpu = prices["machines"][c.instance_type]["vcpu"]
-    least = max(1, prices["min_workers"])
-    rows = []
-    for w in sorted({*allowed, c.workers}, reverse=True):
-        n = replace(c, workers=w)
-        row = {"workers": w, **dict.fromkeys(_ROW_KEYS)}
-        if w != c.workers and w < least:
-            rows.append({**row, "reason": f"platform minimum: {prices['min_workers']} workers"})
-            continue
-        t = forecast(n)
-        row.update(
-            point=t.point,
-            low=t.low,
-            high=t.high,
-            guarded=t.high * factor,
-            cost=cost(n, t.high * (factor if guard_cost else 1), prices, billing),
-            cost_point=cost(n, t.point, prices, billing),
-            break_even=None if w == c.workers else break_even(baseline, n, prices, billing),
-        )
-        row.update(
-            saving=baseline - row["cost"],
-            sla_slack=None if sla is None or t.high == 0 else sla / t.high - 1,
-            cost_slack=None if row["break_even"] is None or t.high == 0 else row["break_even"] / t.high - 1,
-        )
-        if w == c.workers:
-            reason = "current count"
-        elif not all(fits_memory(p, n) for p in runs):
-            reason = "task memory"
-        elif max_vcpus and (w + prices["master_nodes"]) * vcpu > max_vcpus:
-            reason = "vCPU quota"
-        elif sla is not None and row["guarded"] > sla:
-            reason = "guarded runtime over the SLA"
-        elif row["cost"] >= baseline:
-            reason = "no cheaper than the baseline"
-        elif w > c.workers:
-            reason = "more workers than now: outside the trial scope"
-        else:
-            reason = ""
-        # It meets the SLA guarded, but costs no less than now.
-        row["loses_saving"] = (
-            w != c.workers
-            and sla is not None
-            and row["guarded"] <= sla
-            and cost(n, row["guarded"], prices, billing) >= baseline
-        )
-        rows.append({**row, "reason": reason})
 
-    eligible = sorted(
-        (r for r in rows if not r["reason"]), key=lambda r: (r["cost"], r["guarded"], c.workers - r["workers"])
-    )
-    for i, r in enumerate(eligible, 1):
-        r["rank"] = i
-    fits = [r for r in rows if r["point"] is not None and not r["reason"].startswith(RESOURCE)]
-    meets = [r for r in fits if sla is None or r["point"] <= sla]
-    best = min(
-        meets,
-        key=lambda r: (
-            baseline if r["workers"] == c.workers else r["cost_point"],
-            r["point"],
-            abs(r["workers"] - c.workers),
-            r["workers"],
-        ),
-        default=None,
-    )
-    analysis = {
-        "baseline_cost": baseline,
-        "runtime_s": now,
-        "optimum": best and best["workers"],
-        "margin": factor - 1,
-        "n_sla": min((r["workers"] for r in meets), default=None) if sla is not None else None,
+def _economics(runs: list[WorkloadProfile], c: Config, prices: dict, billing: Billing, rows: list[dict]) -> dict:
+    """decide()'s closed-form analysis for two_number() on the job's own runs: the medians of B, A = W/s and the
+    chain floor, r = master price / worker price, and N_econ without and with the billing minimum."""
+    s = c.executors_per_node * c.cores_per_executor
+    overhead, minimum = billed_terms(billing, prices)
+    A = float(np.median([task_seconds(p)[0] / s for p in runs]))
+    B = float(np.median([p.runtime_s - task_seconds(p)[0] / (s * c.workers) for p in runs]))
+    masters = rate(replace(c, workers=0), prices, billing.master)
+    r = masters / (rate(replace(c, workers=1), prices, billing.master) - masters)
+    n_econ, trend = economic_optimum(A, B + overhead, r)
+    billed_econ, billed_trend = economic_optimum(A, B + overhead, r, minimum)
+    return {
+        "fixed_s": B,
+        "work_s": A,
+        "price_ratio": r,
+        "n_econ": n_econ,
+        "economic_shape": trend,
+        "floor_s": float(np.median([floor(p) for p in runs])),
+        "n_econ_billed": billed_econ,
+        "billed_economic_shape": billed_trend,
+        "minimum_binds": any(x["point"] is not None and x["point"] + overhead < minimum for x in rows),
     }
-    if analytic:
-        analysis.update(_economics(runs, c, prices, billing, rows))
-
-    decision = lambda verdict, workers, why: Decision(verdict, workers, why, "; ".join(evidence), rows, analysis)
-    if sla is None:
-        return decision(
-            "estimate only",
-            c.workers,
-            f"no runtime limit (SLA): the cheapest allowed count is {analysis['optimum']} workers at the point "
-            "estimate; give a limit for a trial",
-        )
-    if now > sla:
-        if analysis["n_sla"]:
-            sla_count = f"at the point estimate {analysis['n_sla']} workers would meet it"
-        else:
-            sla_count = "no allowed count meets it at the point estimate"
-        return decision(
-            "no supported downsizing decision",
-            c.workers,
-            f"the current count's median runtime, {now:.0f}s, is over the {sla:.0f}s limit; {sla_count}",
-        )
-    if eligible:
-        pick = eligible[0]
-        why = "the cheapest smaller count whose guarded runtime meets the limit"
-        if pick["loses_saving"]:
-            why += (
-                f"; at its guarded runtime, {pick['guarded']:.0f}s, it would cost no less than now: the margin "
-                "protects the limit, not the saving"
-            )
-        return decision("test", pick["workers"], why)
-    if any(r["workers"] < c.workers for r in rows):
-        return decision("keep", c.workers, "no smaller count passes every check")
-    return decision("keep", c.workers, "no allowed count is below the current one")
