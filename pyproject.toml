@@ -1,0 +1,56 @@
+[project]
+name = "tula"
+version = "0.1.0"
+description = "Can your Spark job run with fewer workers? Reads an event log, suggests one step down, and checks it with the next log."
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE", "src/tula/data/prices/LICENSE-vantage.txt"]
+authors = [{ name = "Omkar1279" }]
+keywords = ["spark", "pyspark", "event-log", "cost", "cluster-sizing", "finops", "emr", "dataproc"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Environment :: Console",
+  "Intended Audience :: Developers",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: System :: Distributed Computing",
+]
+requires-python = ">=3.12"
+dependencies = ["msgspec>=0.19", "numpy>=1.26", "typer>=0.12", "zstandard>=0.22"]
+
+[project.urls]
+Source = "https://github.com/Omkar1279/tula"
+Changelog = "https://github.com/Omkar1279/tula/blob/main/CHANGELOG.md"
+Issues = "https://github.com/Omkar1279/tula/issues"
+
+[project.scripts]
+tula = "tula.cli:app"
+
+[project.entry-points."tula.collectors"]
+spark = "tula.spark:SparkCollector"
+
+[project.entry-points."tula.prices"]
+list = "tula.cost:ListPrices"
+
+[project.entry-points."tula.adapters"]
+spark = "tula.spark:SparkAdapter"
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 120
+
+[tool.ruff.lint.per-file-ignores]
+"{tests,benchmarks,examples,scripts}/**" = ["I001"]  # one group per line: `import json, math, re`
+"{tests,benchmarks}/**" = ["B023"]  # lambdas built and called within one loop iteration
+
+[tool.ruff.lint.flake8-bugbear]
+extend-immutable-calls = ["tula.cost.Billing"]  # a NamedTuple, so safe as a default
