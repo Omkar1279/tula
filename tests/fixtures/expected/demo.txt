@@ -1,0 +1,83 @@
+$ uv run tula logs/baseline
+grid_shuffle: 45 s on 6 workers. Task slots were busy 70% of the time.
+Biggest waste: driver working alone, 11%.
+
+Try 4 workers: about 53–56 s, 11–17% cheaper.
+It saves money if the run takes under 63.3 s.
+
+1. Make the cluster 4 workers. Keeping 6 and using 4 saves nothing.
+2. Run the same job once, under the same name, with:
+   --conf spark.executor.instances=8 \
+   --conf spark.executor.cores=2 \
+   --conf spark.executor.memory=5959m \
+   --conf spark.sql.files.maxPartitionBytes=64m \
+   --conf spark.sql.adaptive.advisoryPartitionSizeInBytes=64m \
+   --conf spark.sql.files.minPartitionNum=24
+3. Then run: tula <the new log>
+
+No deadline, so cost is the only limit. To add one: --sla 2h
+Cost is runtime × machines, with one master like the workers. For dollars, add --instance-type.
+Forecasts have been checked on small Google Cloud jobs only, so your run is the real test.
+Saved in demo.db
+
+$ uv run python replay_trial.py
+wrote work/trial/application_1797602894442_0027: the recorded run application_1797602894442_0027, every time moved <days>, from 2026-12-18T14:50:27+00:00 to <now>; durations and event order unchanged
+
+$ uv run tula work/trial
+Keep 4 workers: the run took 54.1 s, under the 63.3 s limit, and cost 14% less than on 6.
+One run doesn't prove a lasting saving. Check that the output is right, and keep the settings it ran with.
+
+grid_shuffle: 54 s on 4 workers. Task slots were busy 71% of the time.
+Biggest waste: driver working alone, 10%.
+
+Try 2 workers: about 76–82 s, 9–16% cheaper.
+It saves money if the run takes under 90.2 s.
+
+1. Make the cluster 2 workers. Keeping 4 and using 2 saves nothing.
+2. Run the same job once, under the same name, with:
+   --conf spark.executor.instances=4 \
+   --conf spark.executor.cores=2 \
+   --conf spark.executor.memory=5959m \
+   --conf spark.sql.files.maxPartitionBytes=64m \
+   --conf spark.sql.adaptive.advisoryPartitionSizeInBytes=64m \
+   --conf spark.sql.files.minPartitionNum=16
+3. Then run: tula <the new log>
+
+No deadline, so cost is the only limit. To add one: --sla 2h
+Cost is runtime × machines, with one master like the workers. For dollars, add --instance-type.
+Forecasts have been checked on small Google Cloud jobs only, so your run is the real test.
+Saved in demo.db
+
+$ uv run tula
+grid_shuffle: 54 s on 4 workers. Try 2 workers: about 76–82 s, 9–16% cheaper.
+  <today>  6 → 4 workers, kept: took 54.1 s and cost 14% less (forecast 53–56 s, limit 63.3 s)
+
+1 forecast checked: 3% off on average, 1 inside the range.
+
+For one job in full: tula --job NAME
+
+$ uv run tula work/trial --dry-run
+Keep 4 workers: the run took 54.1 s, under the 63.3 s limit, and cost 14% less than on 6.
+One run doesn't prove a lasting saving. Check that the output is right, and keep the settings it ran with.
+
+grid_shuffle: 54 s on 4 workers. Task slots were busy 71% of the time.
+Biggest waste: driver working alone, 10%.
+
+Try 2 workers: about 76–82 s, 9–16% cheaper.
+It saves money if the run takes under 90.2 s.
+
+1. Make the cluster 2 workers. Keeping 4 and using 2 saves nothing.
+2. Run the same job once, under the same name, with:
+   --conf spark.executor.instances=4 \
+   --conf spark.executor.cores=2 \
+   --conf spark.executor.memory=5959m \
+   --conf spark.sql.files.maxPartitionBytes=64m \
+   --conf spark.sql.adaptive.advisoryPartitionSizeInBytes=64m \
+   --conf spark.sql.files.minPartitionNum=16
+3. Then run: tula <the new log>
+
+No deadline, so cost is the only limit. To add one: --sla 2h
+Cost is runtime × machines, with one master like the workers. For dollars, add --instance-type.
+Forecasts have been checked on small Google Cloud jobs only, so your run is the real test.
+Dry run: nothing was saved.
+
