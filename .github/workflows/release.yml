@@ -1,0 +1,31 @@
+name: release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: read
+jobs:
+  checks:
+    uses: ./.github/workflows/ci.yml
+  release:
+    needs: checks
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write  # to create the release
+    env:
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v6.0.3
+      - uses: astral-sh/setup-uv@v6
+      - name: The tag is the package's version
+        run: test "$TAG" = "v$(uv version --short)"
+      - run: uv build
+      - name: The wheel works on its own
+        run: uvx --from dist/*.whl tula examples/demo/logs/baseline --dry-run
+      - name: The notes are the version's part of the changelog
+        run: |
+          awk -v v="${TAG#v}" '/^## \[|^\[/ {on = index($0, "## [" v "]") == 1; next} on' CHANGELOG.md > notes.md
+          grep -q . notes.md
+      - run: gh release create "$TAG" dist/* --verify-tag --title "Tula ${TAG#v}" --notes-file notes.md
+        env:
+          GH_TOKEN: ${{ github.token }}

@@ -1,0 +1,18 @@
+name: Idea
+description: Something Tula should do
+title: "Idea: "
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: "**Never share credentials, customer data or an event log.** Logs can hold SQL, host names, paths and secrets."
+  - type: textarea
+    id: need
+    attributes:
+      label: What are you trying to do?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What should Tula print or do?
