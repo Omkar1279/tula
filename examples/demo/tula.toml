@@ -1,0 +1,3 @@
+# The demo's settings. Tula needs none: these only fit it to the two runs that were recorded.
+db = "demo.db"       # a history of the demo's own: delete it to start over
+workers = [2, 4, 6]  # the worker counts there are runs for
