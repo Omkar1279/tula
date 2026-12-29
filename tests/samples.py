@@ -8,9 +8,9 @@ import msgspec
 from msgspec.structs import replace
 
 from tula import spark
-from tula.cost import ListPrices
+from tula.cost import Billing, ListPrices, counted, terms
 from tula.runtime import usable
-from tula.schema import WorkloadProfile
+from tula.schema import Prediction, WorkloadProfile
 
 ROOT = Path(__file__).parents[1]
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -120,3 +120,24 @@ def published(name: str) -> list[WorkloadProfile]:
 runs = [p for p in published("dataproc-grid-n2") if p.job.startswith("grid_") and usable(p)]
 example = next(p for p in runs if p.app_id == "application_1797605853235_0003")
 four = replace(example.config, workers=4)
+day = lambda n: f"2026-01-{n:02}T00:00:00+00:00"
+
+
+def suggest(before, on, workers=5, limit=70.0, sla=None) -> Prediction:
+    """The suggestion made on that day from one run."""
+    return Prediction(
+        id=f"made {on}",
+        made_at=day(on),
+        job=before.job,
+        config=replace(before.config, workers=workers),
+        based_on=[before.app_id],
+        point_s=68.0,
+        high_s=68.0,
+        break_even_s=limit,
+        sla_s=sla,
+        margin=0.25,
+        baseline_cost=0.117,
+        priced=False,
+        terms=terms(Billing(), counted(None, prices)),
+        tula_version="test",
+    )

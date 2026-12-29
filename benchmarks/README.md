@@ -14,3 +14,6 @@ and lasts 34 to 218 seconds. The three warm-up runs are shorter.
 ```sh
 uv run --frozen python benchmarks/replay.py
 ```
+
+What the result does and doesn't show is in [limitations](../docs/limitations.md#what-it-was-tested-on). To add runs of
+your own, see [CONTRIBUTING.md](../CONTRIBUTING.md#sharing-a-result).
