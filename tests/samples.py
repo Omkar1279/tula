@@ -8,6 +8,7 @@ import msgspec
 from msgspec.structs import replace
 
 from tula import spark
+from tula.cost import ListPrices
 from tula.runtime import usable
 from tula.schema import WorkloadProfile
 
@@ -15,6 +16,7 @@ ROOT = Path(__file__).parents[1]
 FIXTURES = Path(__file__).parent / "fixtures"
 LOGS = FIXTURES / "eventlogs"
 MB = 2**20
+prices = ListPrices().prices("gcp-us-central1")
 
 
 def event_log(

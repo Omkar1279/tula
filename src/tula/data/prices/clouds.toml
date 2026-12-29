@@ -1,0 +1,26 @@
+# How each cloud bills a Spark cluster. The prices are in the CSV files beside this one, one per cloud with a column per
+# region: Linux, on demand, in USD per hour. scripts/update_prices.py refreshes them and the date below, and says where
+# they come from. Disks, storage, discounts and taxes are not included.
+fetched = 2026-12-27
+currency = "USD"
+
+[clouds.aws]  # https://aws.amazon.com/emr/pricing/
+source = "AWS list prices, EC2 + EMR fee"
+platform_fee_per_vcpu_hour = 0.0  # the EMR fee differs by machine type and region, so it is in the prices
+minimum_seconds = 60  # per-second billing after the first minute
+min_workers = 1
+master_nodes = 1  # one primary node, billed like a worker
+
+[clouds.azure]  # https://azure.microsoft.com/pricing/details/virtual-machines/linux/
+source = "Azure list prices, virtual machines only"  # HDInsight, Databricks and Synapse charge more on top
+platform_fee_per_vcpu_hour = 0.0
+minimum_seconds = 0  # billed by the full minute, with no minimum stated
+min_workers = 1
+master_nodes = 1
+
+[clouds.gcp]  # https://cloud.google.com/dataproc/pricing
+source = "Google Cloud list prices, Compute Engine + Dataproc fee"
+platform_fee_per_vcpu_hour = 0.01  # Dataproc on Compute Engine
+minimum_seconds = 60  # per-second billing after the first minute
+min_workers = 2  # Dataproc's smallest standard cluster
+master_nodes = 1  # one master of the workers' machine type, billed like a worker
