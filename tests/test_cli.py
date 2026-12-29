@@ -299,5 +299,6 @@ def test_the_fixture_logs_of_both_spark_versions_are_read():
 
 def test_the_version_and_the_help():
     assert re.fullmatch(r"\d+\.\d+\.\d+\S*\n", tula("--version"))
-    out = re.sub(r"[│\s]+", " ", tula("--help"))
+    plain = re.sub(r"\x1b\[[\d;]*m", "", tula("--help"))  # GitHub Actions gets it in colour
+    out = re.sub(r"[│\s]+", " ", plain)
     assert all(x in out for x in ("--job", "--sla", "--retry", "--dry-run", "Without this, ~/.tula/history.db"))
