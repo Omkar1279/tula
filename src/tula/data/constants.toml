@@ -1,0 +1,7 @@
+# The margin on a deadline, fitted on 2026-12-18.
+source = "Dataproc grid, n2-standard-4, Spark 4.0, 81 runs, 2026-12-18"
+
+[p95_log_residual]  # 95th percentile of log(actual / predicted runtime) by kind of work, predicting each job from the others
+"narrow" = 0.228
+"shuffle-heavy" = 0.249
+"skewed" = 0.186
