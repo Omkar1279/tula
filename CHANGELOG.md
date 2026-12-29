@@ -5,6 +5,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-29
+
+The first release.
+
 ### Added
 
 - One command. `tula <event log>` says where a Spark job's time went and whether one step fewer workers should cost
@@ -17,3 +21,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Event logs from Spark 3.5 and 4: plain, zstd and rolling. A log that doesn't add up is named and never used.
 - Plugins for other log sources, price lists and engines.
 - An offline demo, and the 120 benchmark runs behind the published results.
+
+[Unreleased]: https://github.com/Omkar1279/tula/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/Omkar1279/tula/releases/tag/v0.1.0

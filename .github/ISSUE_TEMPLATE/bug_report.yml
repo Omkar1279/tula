@@ -1,0 +1,26 @@
+name: Bug
+description: Something doesn't work as it should
+title: "Bug: "
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: "**Never share credentials, customer data or an event log.** Logs can hold SQL, host names, paths and secrets."
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happened?
+      description: The command, what you expected, and what Tula printed. Check it for names you don't want public.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: How can we see it too?
+      description: Steps with made-up data, if you can.
+  - type: input
+    id: versions
+    attributes:
+      label: Versions of Tula (`tula --version`), Python and Spark
+    validations:
+      required: true
