@@ -15,6 +15,18 @@ event log ──▶ spark.py ──▶ WorkloadProfile ──▶ store.py ──
                                                                                   which the next run tests
 ```
 
+## Where files go
+
+| Folder | What belongs in it |
+| --- | --- |
+| `src/tula/` | The package: one flat module for each job |
+| `src/tula/data/` | The data that ships with it: list prices, how each cloud bills, and the deadline margin, which is fitted and not edited by hand |
+| `tests/` | A test file for each module, and what they share in `samples.py`. `fixtures/` holds only data: event logs and expected output |
+| `benchmarks/` | The published runs, and the replay that checks Tula against them |
+| `examples/` | What a user runs or copies: the demo and the plugin template |
+| `scripts/` | What a maintainer runs: refreshing prices, making and sanitizing event logs |
+| `docs/` | How Tula works, how to set it up, and its limits |
+
 ## What each file does
 
 All of them are in `src/tula/`. Read them in this order:
@@ -37,8 +49,8 @@ All of them are in `src/tula/`. Read them in this order:
 | `wording.py` | Numbers, durations and lists as people read them |
 | `plugins.py`, `testing.py` | The plugin interfaces, and the checks a plugin's own tests call |
 
-Imports point one way: `schema`, `events` and `wording` import nothing from Tula, the calculations never import `store`,
-`answer`, `report` or `cli`, and nothing imports `cli`.
+Imports point one way: `data`, `schema`, `events` and `wording` import nothing from Tula, the calculations never import
+`store`, `answer`, `report` or `cli`, and nothing imports `cli`.
 
 ## To change X, edit Y
 

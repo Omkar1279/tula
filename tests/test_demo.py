@@ -25,7 +25,7 @@ from tula.cli import app
 DEMO = ROOT / "examples/demo"
 GRID = {p.app_id: p for p in published("dataproc-grid-n2")}
 LOGS = sorted(DEMO.glob("logs/*/application_*"))
-KEEP = runpy.run_path(str(DEMO / "sanitize.py"))["KEEP"]
+KEEP = runpy.run_path(str(ROOT / "scripts/sanitize.py"))["KEEP"]
 TIMES = runpy.run_path(str(DEMO / "replay_trial.py"))["TIMES"]
 
 

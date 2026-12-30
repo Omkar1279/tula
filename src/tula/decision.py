@@ -6,10 +6,10 @@ from typing import NamedTuple
 import numpy as np
 from msgspec.structs import replace
 
-from . import memory
+from . import data, memory
 from .cost import Billing, break_even, cost, current_cost
 from .runtime import Range, forecast
-from .schema import WorkloadProfile, data
+from .schema import WorkloadProfile
 
 
 class Decision(NamedTuple):
@@ -29,8 +29,8 @@ class Decision(NamedTuple):
 
 
 def margin_for(p: WorkloadProfile) -> float:
-    """The margin on a deadline for p's kind of work, fitted on 81 runs on one Dataproc grid (data/constants.toml)."""
-    return math.exp(data("constants")["p95_log_residual"][p.kind]) - 1
+    """The margin on a deadline for p's kind of work, fitted on 81 runs on one Dataproc grid."""
+    return math.exp(data.toml("deadline_margin")["p95_log_residual"][p.kind]) - 1
 
 
 def decide(

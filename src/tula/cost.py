@@ -1,14 +1,13 @@
 """What a run costs (docs/model.md#cost): how it is billed, the price of a cluster, and break-even."""
 
-import csv
 import hashlib
 import json
-from importlib.resources import files
 from typing import NamedTuple
 
 import numpy as np
 
-from .schema import Config, Terms, WorkloadProfile, data
+from . import data
+from .schema import Config, Terms, WorkloadProfile
 
 
 class Billing(NamedTuple):
@@ -113,11 +112,11 @@ class ListPrices:
     """
 
     def prices(self, name: str) -> dict:
-        shared = data("prices/clouds")
+        shared = data.toml("prices/clouds")
         clouds, (cloud, _, region) = shared.pop("clouds"), name.partition("-")
         if cloud not in clouds:
             raise ValueError(f"no price list {name!r}: write aws, azure or gcp, then its region, such as aws-us-east-1")
-        header, *rows = csv.reader(files("tula").joinpath(f"data/prices/{cloud}.csv").read_text().splitlines())
+        header, *rows = data.table(f"prices/{cloud}")
         regions = header[3:]
         if region not in regions:
             raise ValueError(f"no price list {name!r}: its regions are {', '.join(f'{cloud}-{r}' for r in regions)}")

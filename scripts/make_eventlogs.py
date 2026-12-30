@@ -2,7 +2,7 @@
 
 Needs Java 17 and PySpark, run through uv so nothing is installed globally:
     JAVA_HOME=$(brew --prefix openjdk@17) uv run --python 3.12 --with 'pyspark>=3.5,<3.6' \
-        tests/fixtures/make_eventlogs.py tests/fixtures/eventlogs/spark35
+        scripts/make_eventlogs.py tests/fixtures/eventlogs/spark35
 Each Spark version keeps its own event-log defaults: 3.5 writes single uncompressed files,
 4.x writes rolling zstd directories.
 """

@@ -1,4 +1,4 @@
-"""Maintainer tool, not a demo step: reduce a raw Spark event log to a fixture safe to publish.
+"""Reduce a raw Spark event log to one that is safe to publish, as the demo's two logs are.
 
 Keeps nine of the event types tula.spark reads and, in each, only the fields it reads; of the Spark settings, only those
 it reads. Host names become worker-1, worker-2, ... in order of appearance. Everything else is dropped, never rewritten:
@@ -7,7 +7,7 @@ bucket paths, the class path, JVM and Hadoop settings. Lines of other event type
 never decoded. Numbers, timestamps and event order are kept exactly. Before writing, it checks that Tula reads the
 same WorkloadProfile from the result as from the raw log, so nothing the estimator uses is lost.
 
-    uv run python examples/demo/sanitize.py RAW_LOG OUTPUT_FILE
+    uv run --frozen python scripts/sanitize.py RAW_LOG OUTPUT_FILE
 
 RAW_LOG is a plain, zstd or rolling (eventlog_v2_*) log. The published demo logs were sanitized from separately stored
 benchmark event logs.
