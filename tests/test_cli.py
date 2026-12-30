@@ -1,22 +1,29 @@
 """The command as people use it: what it prints for each answer, what it stores, and its exit codes. Every answer's
 wording is in fixtures/expected/answers.txt: set TULA_REGEN=1 after a deliberate change and review the diff.
 
-The runs are built to order (samples.event_log): 60 s on 6 workers and 68 s on 5, where the cost limit is 70 s."""
+The runs are built to order (samples.event_log): 60 s on 6 workers and 68 s on 5, where the cost limit is 70 s.
+"""
 
-import os, re
+import os
+import re
+import subprocess
+import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from msgspec.structs import replace
 from typer.testing import CliRunner
 
-from tula import store
-from tula.cli import app
-
 from samples import FIXTURES, LOGS, event_log
+from tula import spark, store
+from tula.cli import app, seconds, share
 
 DEMO = Path(__file__).parents[1] / "examples/demo/logs/baseline"
-later = lambda minutes: (datetime.now(UTC) + timedelta(minutes=minutes)).isoformat(timespec="seconds")
+
+
+def later(minutes):
+    return (datetime.now(UTC) + timedelta(minutes=minutes)).isoformat(timespec="seconds")
 
 
 @pytest.fixture(autouse=True)
@@ -53,6 +60,11 @@ def test_a_first_log_needs_no_settings(home):
     assert out.endswith("Saved in ~/.tula/history.db\n") and (home / ".tula/history.db").exists()
 
 
+def test_the_runtime_is_fixed_time_plus_work_over_workers():
+    """The worked example of docs/model.md: 352 task-seconds on 4 slots a worker."""
+    assert "runtime       30.5 s + 88.1 s / workers" in tula(DEMO, "--explain")
+
+
 def test_a_dry_run_answers_and_leaves_no_file(home):
     out = tula(DEMO, "--dry-run")
     assert "Try 5 workers" in out and out.endswith("Dry run: nothing was saved.\n") and not list(home.iterdir())
@@ -65,12 +77,21 @@ ANSWERS = [
     ("A trial that cost more", [["before"], ["dearer"]]),
     ("The failed step isn't suggested again", [["before"], ["dearer"], ["next"]]),
     ("Unless you ask", [["before"], ["dearer"], ["--job", "daily", "--retry"]]),
+    ("Nor is one whose log had no end", [["before"], ["cut"], ["next"]]),
+    (
+        "Nor is one that missed the deadline. This is also how the numbers were made",
+        [["before", "--sla", "68.5s", "--margin", "0"], ["late"], ["next", "--explain"]],
+    ),
     ("A trial that failed", [["before"], ["failed"]]),
     ("A trial whose log has no end", [["before"], ["cut"]]),
     ("A trial with a damaged log", [["before"], ["damaged"]]),
     ("A trial that ran with other settings too", [["before"], ["changed"]]),
     ("A trial with 10% more data, between the limits", [["before"], ["bigger"]]),
     ("A trial with 10% more data that is cheaper either way", [["before"], ["bigger, fast"]]),
+    ("A trial whose log has no input size", [["before"], ["no input"]]),
+    ("A step whose tasks may not fit in memory", [["spilled"]]),
+    ("A step that may cost more or less", [["cold"]]),
+    ("A run of hours, in dollars", [["long", "--instance-type", "m5.xlarge"]]),
     ("A deadline the step can't be sure to meet", [["before", "--sla", "80s"]]),
     ("A deadline, a machine type and its price", [["before", "--sla", "2m", "--instance-type", "m5.xlarge"]]),
     ("A trial that missed the deadline", [["before", "--sla", "68.5s", "--margin", "0"], ["late"]]),
@@ -87,9 +108,13 @@ ANSWERS = [
     ("A run Tula doesn't support", [["cpus"]]),
     ("Dynamic allocation", [["dynamic"]]),
     ("A run at the suggested count that was already over", [["before"], ["earlier"]]),
+    ("A run whose tasks don't fit its slots", [["squeezed"]]),
     ("Several jobs at once", [["before", "other", "broken"]]),
+    ("Several jobs at once: a trial, a run that failed, and a job to try", [["before"], ["dearer", "crash", "other"]]),
     ("How the numbers were made", [["before", "--explain", "--dry-run"]]),
     ("The record", [["before"], ["dearer"], ["other"], []]),
+    ("The record of a trial whose log had no end", [["before"], ["cut"], []]),
+    ("The record of a step that took four trials", [["before"], ["bigger", "changed", "damaged", "failed"], []]),
 ]
 
 
@@ -100,13 +125,20 @@ def answers(folder: Path) -> str:
     log("kept", 5, 5)
     log("dearer", 5, 5, alone_s=30)
     log("late", 5, 5, alone_s=21)
-    log("failed", 5, 5, failed=True)
+    log("failed", 5, 8, failed=True)
     log("cut", 5, 5, end=False)
-    whole = log("damaged", 5, 5).read_text().splitlines(keepends=True)
+    whole = log("damaged", 5, 7).read_text().splitlines(keepends=True)
     Path("damaged").write_text("".join(whole[:50] + whole[60:]))
-    log("changed", 5, 5, settings={"spark.executor.memory": "4g"}, spark_version="4.1.0")
+    log("changed", 5, 6, settings={"spark.executor.memory": "4g"}, spark_version="4.1.0")
     log("bigger", 5, 5, alone_s=24, input_mb=26_400)
     log("bigger, fast", 5, 5, input_mb=26_400)
+    log("no input", 5, 5, input_mb=0)
+    # a task for each slot, so 5 workers get bigger ones
+    log("spilled", tasks=[(0, 10)] * 24, input_mb=2_400, spilled=1)
+    log("cold", alone_s=0, tasks=[(0, 10)] * 24 + [(n, n + 4) for n in (10, 14, 18, 22) for _ in range(24)])
+    log("long", alone_s=36_000)
+    log("squeezed", tasks=[(0, 4)] * 240)  # ten tasks at once on each slot
+    log("crash", job="monthly", failed=True)
     log("broken", start="2026-01-02T00:00:00+00:00", failed=True)
     log("earlier", 5, start="2026-01-02T00:00:00+00:00", alone_s=30)
     log("cpus", settings={"spark.task.cpus": "2"})
@@ -119,7 +151,7 @@ def answers(folder: Path) -> str:
             printed = tula(*call, "--db", db)
         shown = " ".join(["tula", *(f"'{x}'" if " " in x else x for x in calls[-1])])
         text += f"## {title}\n\n$ {shown}\n{printed.replace(f' --db {db}', '').replace(db, 'the history')}\n"
-    return re.sub(rf"{datetime.now(UTC).year}-\d\d-\d\d(?=  | and)", "<today>", text)
+    return re.sub(r"\d{4}-\d\d-\d\d(?=  | and)", "<today>", text)
 
 
 def test_every_answer_reads_as_expected(tmp_path):
@@ -151,9 +183,26 @@ def test_naming_the_machine_type_on_a_second_read_adds_dollars():
     assert "$" in tula("--job", "daily") and "Prices: AWS" in tula("--job", "daily")
 
 
+def test_the_machine_type_can_be_named_without_the_log():
+    log("before")
+    tula("before")
+    assert "Prices: AWS list prices" in tula("--job", "daily", "--instance-type", "m5.xlarge")
+    assert "Prices: AWS list prices" in tula("--job", "daily")
+
+
+def test_the_settings_can_name_the_machine_types():
+    """One for every job, or one job's own."""
+    log("before"), log("other", 4, job="weekly")
+    Path("tula.toml").write_text('instance_type = "m5.xlarge"\n[jobs.weekly]\ninstance_type = "n2-standard-4"\n')
+    assert "Prices: AWS list prices" in tula("before") and "Prices: Google Cloud list prices" in tula("other")
+
+
 def test_a_deadline_is_kept_until_it_is_changed_or_dropped():
     log("before"), Path("tula.toml").write_text("[jobs.daily]\nsla_s = 7200\n")
-    shown = lambda *args: next(x for x in tula("--job", "daily", *args).splitlines() if "eadline" in x)
+
+    def shown(*args):
+        return next(x for x in tula("--job", "daily", *args).splitlines() if "eadline" in x)
+
     assert "from your settings" in next(x for x in tula("before").splitlines() if "eadline" in x)
     assert shown("--sla", "3h").startswith("Deadline: 180 min, from --sla")
     Path("tula.toml").unlink()
@@ -172,6 +221,21 @@ def test_a_deadline_is_kept_when_it_ruled_the_step_out():
     log("before")
     assert "over your 80 s deadline" in tula("before", "--sla", "80s")
     assert "over your 80 s deadline" in tula("before")
+
+
+def test_a_step_tried_again_is_a_new_suggestion_and_one_still_open_is_not():
+    """A run tests only what was suggested before it started, so --retry has to suggest the step anew."""
+    log("before"), log("changed", 5, 5, settings={"spark.executor.memory": "4g"}), log("dearer", 5, 5, alone_s=30)
+
+    def saved(db):
+        return len(store.predictions(store.connect(db, "read"), "daily"))
+
+    for name in ("before", "changed", "before"):
+        tula(name, "--db", "open.db")
+    assert saved("open.db") == 1
+    tula("before", "--db", "failed.db"), tula("dearer", "--db", "failed.db")
+    assert saved("failed.db") == 1
+    assert "Try 5 workers" in tula("--job", "daily", "--retry", "--db", "failed.db") and saved("failed.db") == 2
 
 
 def test_a_change_accepted_with_retry_stays_accepted():
@@ -220,13 +284,44 @@ def test_a_history_that_cannot_be_written_is_said(home):
     assert "Keep 5 workers" in tula("kept", "--dry-run")
 
 
+def test_a_closed_folder_is_said():
+    """In words that depend on the Python version. So is a history that can't be read."""
+    log("before"), Path("closed").mkdir(mode=0o000), Path("locked").touch(mode=0o000)
+    Path("tula.toml").write_text('db = "locked"\n')
+    said = [tula("before", option, "closed/file", code=1) for option in ("--config", "--db")]
+    Path("closed").chmod(0o700)
+    assert all("closed/file" in out for out in said)
+    assert "can't open the history locked: " in tula("before", code=1)
+
+
+def test_a_run_another_collector_read_is_answered_too():
+    """A plugin fills in only the profile's own fields."""
+    p = replace(spark.collect([log("before")]), extensions={}, slot_time={})
+    store.add_run(store.connect(Path.home() / "history.db"), p)
+    out = tula("--job", "daily", "--db", "~/history.db", "--explain")
+    assert out.startswith("daily: 60 s on 6 workers.\n\nTry 5 workers: about 68 s, 3% cheaper.")
+
+
+def test_a_pipe_that_closes_early_is_no_error():
+    """As in tula LOGS | head -1. Only the message is left out: the trial was saved before it."""
+    log("before")
+    command = [sys.executable, "-c", "from tula.cli import app; app()", "before"]
+    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
+        process.stdout.close()
+        assert process.stderr.read() == b""
+    assert "Try 5 workers" in tula("before")
+
+
 def test_several_jobs_save_no_trial_and_one_named_does():
     log("before"), log("other", 5, job="weekly report")
     out = tula(".")
     assert "daily: 60 s on 6 workers. Try 5 workers" in out and "No trial was saved." in out
-    suggested = lambda: [
-        job for job in ("daily", "weekly report") if store.predictions(store.connect("~/.tula/history.db"), job)
-    ]
+
+    def suggested():
+        return [
+            job for job in ("daily", "weekly report") if store.predictions(store.connect("~/.tula/history.db"), job)
+        ]
+
     assert suggested() == []
     tula("--job", "weekly report")
     assert suggested() == ["weekly report"]
@@ -248,6 +343,24 @@ def test_only_listed_worker_counts_are_suggested():
     assert "Try 3 workers: about 100 s, 5% cheaper." in tula("before")
     Path("tula.toml").write_text("workers = [6, 12]\n")
     assert "Keep 6 workers: your settings list no smaller count" in tula("before")
+    log("two", 2), Path("tula.toml").write_text('workers = [2, 3]\ninstance_type = "n2-standard-4"\n')
+    assert "Keep 2 workers: this platform needs at least 2 workers." in tula("two")
+
+
+def test_a_cause_of_idle_time_comes_first_from_30_percent():
+    log("before", 1, alone_s=12, tasks=[(0, 28)] * 4)
+    assert tula("before").startswith("Biggest waste: driver working alone, 30%. No Spark stage was running")
+
+
+def test_a_cause_that_would_show_as_0_percent_is_left_out():
+    log("idle", 1, alone_s=1, tasks=[(0, 199)] * 4), log("idler", 1, alone_s=1, tasks=[(0, 165)] * 4)
+    assert "Biggest waste" not in tula("idle", "--db", "a.db")
+    assert "Biggest waste: driver working alone, 1%." in tula("idler", "--db", "b.db")
+
+
+def test_durations_and_margins_are_read_as_people_write_them():
+    assert [seconds(x) for x in ("85", "85s", "2m", "2 min", "1.5h", "none")] == [85, 85, 120, 120, 5400, float("inf")]
+    assert [share(x) for x in ("10%", "0.1", "0", "150%")] == [0.1, 0.1, 0, 1.5]
 
 
 def test_a_failed_trial_read_with_its_whole_folder_is_old_news_after_newer_runs():
@@ -286,9 +399,10 @@ def test_what_is_wrong_is_said(args, settings, code, words):
 
 
 def test_a_log_that_cannot_be_read_does_not_stop_the_others():
-    log("before"), Path("notes.txt").write_text("not a log")
-    out = tula("before", "notes.txt")
-    assert "skipped notes.txt: " in out and "Try 5 workers" in out
+    log("before"), Path("notes.txt").write_text("not a log"), Path("notes").write_text("not a log")
+    out = tula("before", "notes.txt", "notes")
+    assert "skipped notes.txt: not a plain or zstd event log" in out and "Try 5 workers" in out
+    assert "skipped notes: not a Spark event log: no application-start event" in out
 
 
 def test_the_fixture_logs_of_both_spark_versions_are_read():

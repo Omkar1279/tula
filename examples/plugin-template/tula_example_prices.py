@@ -1,7 +1,8 @@
 """A third-party price provider. Installed, it is chosen with `price_provider = "example"` in tula.toml.
 
 The numbers below are made up to show the shape; a real plugin would load them from its cloud's price list, with the
-source and date of every price."""
+source and date of every price.
+"""
 
 
 class ExamplePrices:

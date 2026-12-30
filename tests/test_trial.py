@@ -1,18 +1,18 @@
 """What a trial shows: every verdict and its boundary, which runs are trials, and which failures are remembered.
 
-The runs are built to order (samples.event_log): 60 s on 6 workers and 68 s on 5, where the cost limit is 70 s."""
+The runs are built to order (samples.event_log): 60 s on 6 workers and 68 s on 5, where the cost limit is 70 s.
+"""
 
 from itertools import permutations
 
 import pytest
 from msgspec.structs import replace
 
+from samples import day, event_log, prices, suggest
 from tula import spark
 from tula.cost import Billing, terms
 from tula.runtime import basis
-from tula.trial import accepted, failed, judge, outcomes, remembered, sized
-
-from samples import day, event_log, prices, suggest
+from tula.trial import accepted, early, failed, judge, lifted, outcomes, remembered, sized
 
 
 @pytest.fixture
@@ -48,10 +48,18 @@ def test_a_run_is_given_the_workers_it_asked_for(run):
     """Its log shows only two, because it crashed while starting. A crash on another count isn't the trial's."""
     before = run(1)
     made = [suggest(before, 2)]
-    start = lambda workers: run(3, workers=workers, started=2, end=False)
-    judged = lambda p: [(o.verdict, o.why) for o in outcomes(made, sized([before, p], made))]
+
+    def start(workers):
+        return run(3, workers=workers, started=2, end=False)
+
+    def judged(p):
+        return [(o.verdict, o.why) for o in outcomes(made, sized([before, p], made))]
+
     assert start(5).config.workers == 2 and judged(start(5)) == [("back", "cut")]
     assert judged(start(6)) == judged(run(3, workers=3, failed=True)) == []
+    # with two executors on each worker, 5 workers are 10 executors
+    two = replace(start(5).with_config(executors_per_node=2), extensions={"spark": {"asked": 10}})
+    assert sized([two], [suggest(before.with_config(executors_per_node=2), 2)])[0].config.workers == 5
 
 
 def test_dynamic_allocation_may_use_only_some_of_the_workers_given(run):
@@ -107,6 +115,9 @@ def test_which_runs_are_trials(run):
     assert [o.run for o in found] == [trial]  # it settles the matter, so the next run at 5 is an ordinary one
     replaced = outcomes([suggest(before, 3), suggest(before, 4, workers=3)], [before, trial])
     assert replaced == []
+    # in the second of a suggestion, a run can test only the one before
+    assert outcomes([suggest(before, 5)], [before, trial]) == []
+    assert [o.run for o in outcomes([suggest(before, 3), suggest(before, 5, workers=3)], [before, trial])] == [trial]
 
 
 def test_an_unclear_trial_leaves_the_question_open(run):
@@ -159,6 +170,28 @@ def test_when_a_failed_step_is_suggested_again(run):
     assert failed(missed, 5, [before], 69) is failed(missed, 5, [before], None) is None
     kept = outcomes([suggest(before, 2)], [before, run(3, workers=5)])
     assert failed(kept, 5, [before], None) is None
+
+
+def test_what_changed_since_a_step_failed(run):
+    before = run(1)
+    (dear,) = found = outcomes([suggest(before, 2)], [before, run(3, workers=5, alone_s=30)])
+    assert lifted(dear, found, [before], None) == ""
+    assert lifted(dear, found, [run(4, input_mb=48_000)], None) == "input size"
+    (missed,) = found = outcomes([suggest(before, 2, sla=68.5)], [before, run(3, workers=5, alone_s=21)])
+    assert lifted(missed, found, [before], 68.5) == "" and lifted(missed, found, [before], 69) == "deadline"
+    (kept,) = found = outcomes([suggest(before, 2)], [before, run(3, workers=5)])
+    assert lifted(kept, found, [before], None) == ""
+
+
+def test_a_run_that_started_before_the_suggestion_is_too_early(run):
+    """Or in the same second. A run that is a trial of an earlier suggestion isn't."""
+    before = run(1)
+    made = [suggest(before, 3)]
+    assert early(run(2, workers=5), made, []) and early(run(3, workers=5), made, [])
+    assert not early(run(4, workers=5), made, []) and not early(run(2, workers=4), made, [])
+    trial = run(3, workers=5)
+    made = [suggest(before, 2), suggest(trial, 4)]
+    assert not early(trial, made, outcomes(made, [before, trial])) and not early(trial, [], [])
 
 
 def test_the_saving_is_worked_out_on_the_terms_of_the_suggestion(run):

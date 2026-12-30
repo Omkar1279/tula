@@ -1,14 +1,15 @@
 """The history: what is stored, that reading a log again changes nothing, and that no other file is ever touched."""
 
-import sqlite3, subprocess, sys
+import sqlite3
+import subprocess
+import sys
 
 import pytest
 from msgspec.structs import replace
 
+from samples import day, event_log, p, suggest
 from tula import spark, store
 from tula.store import UnsupportedSchemaError
-
-from samples import day, event_log, p, suggest
 
 
 @pytest.fixture
@@ -26,10 +27,13 @@ def test_a_run_is_stored_once_and_comes_back_whole(path):
 
 def test_runs_come_in_start_order_by_job(path):
     db = store.connect(path)
-    run = lambda n, job: replace(p, app_id=str(n), started_at=day(n), job=job)
+
+    def run(n, job):
+        return replace(p, app_id=str(n), started_at=day(n), job=job)
+
     for r in (run(3, "b"), run(1, "a"), run(2, "a")):
         store.add_run(db, r)
-    assert [r.app_id for r in store.runs(db)] == ["1", "2", "3"] and [r.app_id for r in store.runs(db, "a")] == [
+    assert [r.app_id for r in store.runs(db)] == ["1", "2", "3"] and [r.app_id for r in store.runs(db, job="a")] == [
         "1",
         "2",
     ]
@@ -38,7 +42,7 @@ def test_runs_come_in_start_order_by_job(path):
 
 def test_naming_the_machine_type_later_adds_it(path):
     """No log records it, so a run can be read before anyone says."""
-    db, typed = store.connect(path), replace(p, config=replace(p.config, instance_type="m5.xlarge"))
+    db, typed = store.connect(path), p.with_config(instance_type="m5.xlarge")
     store.add_run(db, p)
     assert not store.add_run(db, typed) and store.runs(db) == [typed]
     assert not store.add_run(db, p) and store.runs(db) == [typed]  # reading it again without one keeps it
@@ -47,7 +51,7 @@ def test_naming_the_machine_type_later_adds_it(path):
 def test_a_finished_log_replaces_one_that_was_cut_short(path, tmp_path):
     db = store.connect(path)
     cut, whole = (spark.collect([event_log(tmp_path / "log", end=end)]) for end in (False, True))
-    store.add_run(db, replace(cut, config=replace(cut.config, instance_type="m5.xlarge")))
+    store.add_run(db, cut.with_config(instance_type="m5.xlarge"))
     store.add_run(db, whole)
     (stored,) = store.runs(db)
     assert stored.ending == "finished" and stored.config.instance_type == "m5.xlarge"
@@ -125,16 +129,17 @@ def test_a_file_in_which_nothing_was_made_yet_becomes_the_history(path):
 
 @pytest.mark.parametrize("mode", ["write", "read", "try"])
 def test_a_history_is_whole_again_after_tula_was_killed_while_writing(path, mode):
-    """SQLite leaves a journal beside the file, and undoes the half write with it."""
+    """SQLite leaves a journal beside the file, and undoes the half write with it. Without synchronous writes the
+    journal counts from its first byte, as it does when Tula is killed while it commits.
+    """
     store.add_run(store.connect(path), p)
     script = (
-        "import os, sqlite3, sys; db = sqlite3.connect(sys.argv[1]); db.execute('PRAGMA cache_size = 1');"
-        "db.execute('BEGIN IMMEDIATE');"
-        "[db.execute('INSERT INTO runs VALUES (?, ?, ?, ?)', (str(n), 'x', 'x', 'x' * 5000)) for n in range(200)];"
-        "os._exit(9)"
+        "import os, sqlite3, sys; db = sqlite3.connect(sys.argv[1]); db.execute('PRAGMA synchronous = OFF');"
+        "db.execute('DELETE FROM runs'); os._exit(9)"
     )
     subprocess.run([sys.executable, "-c", script, str(path)], check=False)
-    assert path.with_name("history.db-journal").exists()
+    with pytest.raises(sqlite3.OperationalError, match="readonly"):
+        sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True).execute("SELECT * FROM runs")
     assert store.runs(store.connect(path, mode)) == [p]
 
 
@@ -145,3 +150,9 @@ def test_the_last_choice_for_a_job_is_kept(path):
     before = path.read_bytes()
     store.choose(db, "daily", "sla", "90")
     assert path.read_bytes() == before
+
+
+def test_the_folder_tula_makes_is_for_its_user_alone(tmp_path):
+    """The history holds job names, and a cluster's edge node has other users."""
+    store.connect(tmp_path / "new/history.db").close()
+    assert (tmp_path / "new").stat().st_mode & 0o777 == 0o700

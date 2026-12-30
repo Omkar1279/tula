@@ -9,6 +9,7 @@ from msgspec.structs import replace
 
 from tula import spark
 from tula.cost import Billing, ListPrices, counted, terms
+from tula.events import find_logs
 from tula.runtime import usable
 from tula.schema import Prediction, WorkloadProfile
 
@@ -30,6 +31,7 @@ def event_log(
     tasks=None,
     started=None,
     settings=(),
+    spilled=0,
     failed=False,
     end=True,
     spark_version="4.0.0",
@@ -38,7 +40,8 @@ def event_log(
     tasks keep every slot busy with 960 task-seconds. A worker has one executor with 4 cores, so the run takes
     `alone_s` + 240 / workers seconds: 60 on 6 workers, 68 on 5, 80 on 4.
     `tasks`: other tasks, as the seconds each starts and ends after the driver's part. `started`: the run ended when
-    only this many executors had come up."""
+    only this many executors had come up. `spilled`: the bytes each task spilled to disk.
+    """
     zero = round(datetime.fromisoformat(start).timestamp() * 1000)
     begin, slots = zero + round(alone_s * 1000), workers * 4
     tasks = tasks or [(n // slots * 4, n // slots * 4 + 4) for n in range(240)]
@@ -69,7 +72,7 @@ def event_log(
                 "JVM GC Time": 0,
                 "Peak Execution Memory": 0,
                 "Memory Bytes Spilled": 0,
-                "Disk Bytes Spilled": 0,
+                "Disk Bytes Spilled": spilled,
                 "Shuffle Read Metrics": {"Fetch Wait Time": 0, "Remote Bytes Read": 0, "Local Bytes Read": 0},
                 "Shuffle Write Metrics": {"Shuffle Bytes Written": 0},
                 "Input Metrics": {"Bytes Read": input_mb * MB // count, "Records Read": 1000},
@@ -103,7 +106,7 @@ def event_log(
 
 def fixtures(version: str) -> dict[str, WorkloadProfile]:
     """The profiles of the three fixture jobs, by name."""
-    logs, skipped = spark.find_logs([LOGS / version])
+    logs, skipped = find_logs([LOGS / version])
     assert len(logs) == 3 and not skipped
     return {p.job: p for p in map(spark.collect, logs)}
 
@@ -120,7 +123,10 @@ def published(name: str) -> list[WorkloadProfile]:
 runs = [p for p in published("dataproc-grid-n2") if p.job.startswith("grid_") and usable(p)]
 example = next(p for p in runs if p.app_id == "application_1797605853235_0003")
 four = replace(example.config, workers=4)
-day = lambda n: f"2026-01-{n:02}T00:00:00+00:00"
+
+
+def day(n):
+    return f"2026-01-{n:02}T00:00:00+00:00"
 
 
 def suggest(before, on, workers=5, limit=70.0, sla=None) -> Prediction:
@@ -141,3 +147,75 @@ def suggest(before, on, workers=5, limit=70.0, sla=None) -> Prediction:
         terms=terms(Billing(), counted(None, prices)),
         tula_version="test",
     )
+
+
+def log_file(job: str) -> Path:  # the Spark 3.5 log, a single plain file, of one fixture job
+    return next(f for f in (LOGS / "spark35").iterdir() if spark.collect([f]).job == job)
+
+
+def edited(folder: Path, change, job="fixture_shuffle") -> Path:
+    """A copy of a fixture job's log with its list of events changed in place by `change`."""
+    events = [json.loads(line) for line in log_file(job).read_bytes().splitlines()]
+    change(events)
+    path = folder / "edited"
+    path.write_text("\n".join(json.dumps(e, separators=(",", ":")) for e in events))
+    return path
+
+
+def add_jobs(events, *results):
+    """Add job-end events, which the sanitized fixtures leave out, before the application's end."""
+    error = {"Exception": {"Message": "Job aborted: SELECT secret", "Stack Trace": []}}
+    events[-1:-1] = [
+        {"Event": "SparkListenerJobEnd", "Job ID": i, "Job Result": {"Result": r} | (error if r == "JobFailed" else {})}
+        for i, r in enumerate(results)
+    ]
+
+
+def allocated(tmp_path, executors, **settings):
+    """The shuffle fixture run with dynamic allocation on. Each executor event is (id, kind, when), `when` as a share of
+    the time from the first task's start to the last one's end; the hosts take turns. Executors 0 and 1 run tasks.
+    """
+
+    def change(events):
+        props = next(e for e in events if e["Event"] == "SparkListenerEnvironmentUpdate")["Spark Properties"]
+        props |= {"spark.dynamicAllocation.enabled": "true"} | settings
+        tasks = [e["Task Info"] for e in events if e["Event"] == "SparkListenerTaskEnd"]
+        first, last = min(t["Launch Time"] for t in tasks), max(t["Finish Time"] for t in tasks)
+        for n, task in enumerate(tasks):
+            task["Executor ID"] = str(n % 2)
+        at = next(i for i, e in enumerate(events) if e["Event"] == "SparkListenerExecutorAdded")
+        events[at : at + 1] = [
+            {
+                "Event": f"SparkListenerExecutor{kind}",
+                "Timestamp": round(first + share * (last - first)),
+                "Executor ID": str(i),
+                "Executor Info": {"Host": f"h{i % 2}", "Total Cores": 4},
+            }
+            for i, kind, share in executors
+        ]
+
+    return spark.collect([edited(tmp_path, change)], "n2-standard-4")
+
+
+def at(events, kind) -> list[int]:
+    return [i for i, e in enumerate(events) if e["Event"] == f"SparkListener{kind}"]
+
+
+def drop(events, kind, which=slice(None)):
+    for i in reversed(at(events, kind)[which]):
+        del events[i]
+
+
+def whole(events):
+    """Add what the sanitized logs leave out and Spark writes: each task's number and start, and a job around the
+    stages.
+    """
+    for n, end in enumerate([events[i] for i in at(events, "TaskEnd")]):
+        end["Task Info"]["Task ID"] = n
+        started = {"Event": "SparkListenerTaskStart", "Stage ID": end["Stage ID"], "Task Info": {"Task ID": n}}
+        events.insert(events.index(end), started)
+    stages = [events[i]["Stage Info"]["Stage ID"] for i in at(events, "StageCompleted")]
+    result = {"Event": "SparkListenerJobEnd", "Job ID": 0, "Job Result": {"Result": "JobSucceeded"}}
+    events.insert(-1, result)
+    started = {"Event": "SparkListenerJobStart", "Job ID": 0, "Stage IDs": stages, "Properties": {"token": "secret"}}
+    events.insert(at(events, "ApplicationStart")[0] + 1, started)

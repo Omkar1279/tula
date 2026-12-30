@@ -1,12 +1,12 @@
 """The history: one SQLite file holding the runs and the suggestions, each as first made. What became of a suggestion
-isn't stored: trial.py works it out."""
+isn't stored: trial.py works it out.
+"""
 
 import sqlite3
 from contextlib import closing
 from pathlib import Path
 
 import msgspec
-from msgspec.structs import replace
 
 from .schema import Prediction, WorkloadProfile
 
@@ -30,7 +30,10 @@ PRAGMA user_version = {VERSION};
 COMMIT;
 """
 _EMPTY = (0, set())  # the schema of a file in which nothing was made yet
-_json = lambda x: msgspec.json.encode(x).decode()
+
+
+def _json(record: WorkloadProfile | Prediction) -> str:
+    return msgspec.json.encode(record).decode()
 
 
 class UnsupportedSchemaError(ValueError):
@@ -51,7 +54,8 @@ def _new() -> sqlite3.Connection:
 
 def _read(path: Path) -> tuple[sqlite3.Connection, tuple]:
     """An existing file, open to read only, and its schema. When Tula was killed while it wrote, SQLite has to undo that
-    half write before anyone can read the file, and that alone takes a connection that can write."""
+    half write before anyone can read the file, and that alone takes a connection that can write.
+    """
     uri = path.resolve().as_uri()
     db = sqlite3.connect(f"{uri}?mode=ro", uri=True)
     try:
@@ -68,7 +72,8 @@ def _read(path: Path) -> tuple[sqlite3.Connection, tuple]:
 
 def connect(path, mode: str = "write") -> sqlite3.Connection:
     """Open a history to 'write', to 'read', or to 'try': a copy in memory, so that nothing is kept. Only 'write'
-    creates a missing file. A file from another version, or another program's, is refused before anything is written."""
+    creates a missing file. A file from another version, or another program's, is refused before anything is written.
+    """
     path, schema = Path(path).expanduser(), _EMPTY
     if path.exists() or mode == "read":
         db, schema = _read(path)
@@ -84,7 +89,7 @@ def connect(path, mode: str = "write") -> sqlite3.Connection:
             return copy
     if mode != "write":
         return _new()
-    path.parent.mkdir(parents=True, exist_ok=True)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)  # it holds job names, so not for other users
     db = sqlite3.connect(path)
     if schema == _EMPTY:
         db.executescript(_DDL)
@@ -94,12 +99,13 @@ def connect(path, mode: str = "write") -> sqlite3.Connection:
 def add_run(db: sqlite3.Connection, p: WorkloadProfile) -> bool:
     """Store a run, unless it is there already. A stored run changes in two ways only: it takes the machine type when
     one is named, since no log records it, and a log that was cut short is replaced by a finished one. Returns whether
-    the run was new."""
+    the run was new.
+    """
     stored = next(iter(runs(db, app_id=p.app_id)), None)
     if stored:
         machine = p.config.instance_type or stored.config.instance_type
         kept = p if stored.ending == "cut" and p.ending != "cut" else stored
-        p = replace(kept, config=replace(kept.config, instance_type=machine))
+        p = kept.with_config(instance_type=machine)
     if p != stored:
         with db:
             db.execute("INSERT OR REPLACE INTO runs VALUES (?,?,?,?)", (p.app_id, p.job, p.started_at, _json(p)))
@@ -123,13 +129,10 @@ def choice(db: sqlite3.Connection, job: str, option: str) -> str:
     return row[0] if row else ""
 
 
-def runs(db: sqlite3.Connection, job: str | None = None, app_id: str | None = None) -> list[WorkloadProfile]:
-    """Stored runs in start order: all of them, one job's, or one."""
-    rows = db.execute(
-        "SELECT profile FROM runs WHERE (?1 IS NULL OR job = ?1) AND (?2 IS NULL OR app_id = ?2) "
-        "ORDER BY started_at, app_id",
-        (job, app_id),
-    )
+def runs(db: sqlite3.Connection, **only: str) -> list[WorkloadProfile]:
+    """Stored runs in start order: all of them, or only those of this `job` or `app_id`."""
+    where = " AND ".join(f"{column} = :{column}" for column in only) or "true"
+    rows = db.execute(f"SELECT profile FROM runs WHERE {where} ORDER BY started_at, app_id", only)
     return [msgspec.json.decode(row, type=WorkloadProfile) for (row,) in rows]
 
 

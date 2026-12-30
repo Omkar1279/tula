@@ -30,7 +30,7 @@ class Decision(NamedTuple):
 
 def margin_for(p: WorkloadProfile) -> float:
     """The margin on a deadline for p's kind of work, fitted on 81 runs on one Dataproc grid (data/constants.toml)."""
-    return math.exp(data("constants")["p95_log_residual"][p.shape()["class"]]) - 1
+    return math.exp(data("constants")["p95_log_residual"][p.kind]) - 1
 
 
 def decide(
@@ -43,7 +43,8 @@ def decide(
 ) -> Decision:
     """Try `fewer` workers if the slow end of the forecast costs less than now and the tasks still fit in memory. With a
     deadline, the slow end plus the margin has to meet it too. `runs` are the job's runs at one configuration, which
-    `prices` has a price for. ValueError for a run the forecast can't use."""
+    `prices` has a price for. ValueError for a run the forecast can't use.
+    """
     c = replace(runs[0].config, workers=fewer)
     expected = forecast(runs, fewer)
     margin = margin_for(runs[0]) if margin is None else margin

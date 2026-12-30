@@ -37,10 +37,10 @@ Both come from real runs. The second is [the demo](examples/demo/README.md), whi
 You need Python 3.12 or newer and [uv](https://docs.astral.sh/uv/):
 
 ```sh
-uv tool install git+https://github.com/Omkar1279/tula@v0.1.0
+uv tool install git+https://github.com/Omkar1279/tula@v0.1.1
 ```
 
-`pip install git+https://github.com/Omkar1279/tula@v0.1.0` works too. Tula is not on PyPI yet.
+`pip install git+https://github.com/Omkar1279/tula@v0.1.1` works too. Tula is not on PyPI yet.
 
 ## Use it
 

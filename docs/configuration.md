@@ -70,4 +70,5 @@ The price list's minimum charge then applies too: 60 seconds on AWS and Google C
 ## The history
 
 It is one SQLite file, by default in your home folder, so that a trial finds its suggestion from any folder. It also
-keeps the last `--sla` and `--retry` of each job. A history from another version of Tula is refused and left unchanged. Keep it as a backup, and read your logs into a new one.
+keeps the last `--sla` and `--retry` of each job. A history from another version of Tula is refused and left unchanged.
+Keep it as a backup, and read your logs into a new one.

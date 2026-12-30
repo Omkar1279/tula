@@ -10,9 +10,16 @@
   machine sizes, so the vCPUs and memory come from Vantage.
 
 Prices are Linux, on demand, in USD per hour. Left out: GPU and shared-core machines, which Tula doesn't support; local
-and wavelength zones; and Azure's constrained-core sizes, whose names give two vCPU counts."""
+and wavelength zones; and Azure's constrained-core sizes, whose names give two vCPU counts.
+"""
 
-import csv, json, re, time, urllib.error, urllib.parse, urllib.request
+import csv
+import json
+import re
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from pathlib import Path

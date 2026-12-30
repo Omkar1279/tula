@@ -97,6 +97,36 @@ Cost is runtime × machines, with one master like the workers. For dollars, add 
 Forecasts have been checked on small Google Cloud jobs only, so your run is the real test.
 Saved in the history
 
+## Nor is one whose log had no end
+
+$ tula next
+Biggest waste: driver working alone, 33%. No Spark stage was running, so every worker waited. Fewer workers don't make this part any longer.
+
+daily: 60 s on 6 workers, the median of 2 runs. Task slots were busy 67% of the time.
+
+Keep 6 workers: 5 was tried on <today> and left a log with no end. To try it again: tula --job daily --retry.
+
+No deadline, so cost is the only limit. To add one: --sla 2h
+Cost is runtime × machines, with one master like the workers. For dollars, add --instance-type.
+
+## Nor is one that missed the deadline. This is also how the numbers were made
+
+$ tula next --explain
+Biggest waste: driver working alone, 33%. No Spark stage was running, so every worker waited. Fewer workers don't make this part any longer.
+
+daily: 60 s on 6 workers, the median of 2 runs. Task slots were busy 67% of the time.
+
+Keep 6 workers: 5 was tried on <today> and took 69.0 s, over the 68.5 s deadline. To try it again: tula --job daily --retry.
+
+Deadline: 68.5 s, the last one you gave (--sla none drops it).
+Cost is runtime × machines, with one master like the workers. For dollars, add --instance-type.
+
+How the numbers were made (docs/model.md)
+  runs used     before, next
+  cluster       6 workers, 1 executor(s) each with 4 cores, Spark 4.0.0, narrow
+  idle time     driver working alone 33%, tasks waiting to start 0%, one long task 0%, too few tasks 0%, last tasks finishing 0%
+  runtime       20.0 s + 240.0 s / workers, from the latest run
+
 ## A trial that failed
 
 $ tula failed
@@ -223,6 +253,84 @@ It saves money if the run takes under 81.6 s.
 
 No deadline, so cost is the only limit. To add one: --sla 2h
 Cost is runtime × machines, with one master like the workers. For dollars, add --instance-type.
+Forecasts have been checked on small Google Cloud jobs only, so your run is the real test.
+Saved in the history
+
+## A trial whose log has no input size
+
+$ tula 'no input'
+Keep 5 workers: the run took 68.0 s, under the 70.0 s limit, and cost 3% less than on 6.
+Repeat runs usually differ by about 6%, so watch a few more before you count on this saving.
+One run doesn't prove a lasting saving. Check that the output is right, and keep the settings it ran with.
+The logs don't give an input size: check that both runs read about as much.
+
+daily: 68 s on 5 workers. Task slots were busy 71% of the time.
+Biggest waste: driver working alone, 29%.
+
+Try 4 workers: about 80 s, 2% cheaper.
+It saves money if the run takes under 81.6 s.
+
+1. Make the cluster 4 workers. Keeping 5 and using 4 saves nothing.
+2. Run the same job once, under the same name, with:
+   --conf spark.executor.instances=4 \
+   --conf spark.executor.cores=4 \
+   --conf spark.executor.memory=8192m \
+   --conf spark.sql.files.maxPartitionBytes=128m \
+   --conf spark.sql.adaptive.advisoryPartitionSizeInBytes=64m \
+   --conf spark.sql.files.minPartitionNum=20 \
+   --conf spark.sql.adaptive.coalescePartitions.minPartitionNum=20
+3. Then run: tula <the new log>
+
+No deadline, so cost is the only limit. To add one: --sla 2h
+Cost is runtime × machines, with one master like the workers. For dollars, add --instance-type.
+Forecasts have been checked on small Google Cloud jobs only, so your run is the real test.
+Saved in the history
+
+## A step whose tasks may not fit in memory
+
+$ tula spilled
+Biggest waste: driver working alone, 67%. No Spark stage was running, so every worker waited. Fewer workers don't make this part any longer.
+
+daily: 30 s on 6 workers. Task slots were busy 33% of the time.
+
+Keep 6 workers: on 5, a task could need more memory than it gets.
+
+No deadline, so cost is the only limit. To add one: --sla 2h
+Cost is runtime × machines, with one master like the workers. For dollars, add --instance-type.
+
+## A step that may cost more or less
+
+$ tula cold
+daily: 26 s on 6 workers. Task slots were busy 100% of the time.
+
+Keep 6 workers: 5 would take about 30–31 s and be between 1% cheaper and 3% dearer.
+
+No deadline, so cost is the only limit. To add one: --sla 2h
+Cost is runtime × machines, with one master like the workers. For dollars, add --instance-type.
+
+## A run of hours, in dollars
+
+$ tula long --instance-type m5.xlarge
+Biggest waste: driver working alone, 100%. No Spark stage was running, so every worker waited. Fewer workers don't make this part any longer.
+
+daily: 10.0 h on 6 workers. Task slots were busy 0% of the time.
+
+Try 5 workers: about 10.0 h, 14% cheaper ($14.42 a run instead of $16.82).
+It saves money if the run takes under 11.68 h.
+
+1. Make the cluster 5 workers. Keeping 6 and using 5 saves nothing.
+2. Run the same job once, under the same name, with:
+   --conf spark.executor.instances=5 \
+   --conf spark.executor.cores=4 \
+   --conf spark.executor.memory=8192m \
+   --conf spark.sql.files.maxPartitionBytes=128m \
+   --conf spark.sql.adaptive.advisoryPartitionSizeInBytes=64m \
+   --conf spark.sql.files.minPartitionNum=24 \
+   --conf spark.sql.adaptive.coalescePartitions.minPartitionNum=24
+3. Then run: tula <the new log>
+
+No deadline, so cost is the only limit. To add one: --sla 2h
+Prices: AWS list prices, EC2 + EMR fee, us-east-1, 2026-12-27.
 Forecasts have been checked on small Google Cloud jobs only, so your run is the real test.
 Saved in the history
 
@@ -449,10 +557,24 @@ Cost is runtime × machines, with one master like the workers. For dollars, add 
 Forecasts have been checked on small Google Cloud jobs only, so your run is the real test.
 Saved in the history
 
+## A run whose tasks don't fit its slots
+
+$ tula squeezed
+daily: Can't tell: 960 seconds of tasks can't run in 24 s on 24 slots, so the executors in the log aren't the ones that ran.
+
 ## Several jobs at once
 
 $ tula before other broken
 daily: 60 s on 6 workers. Try 5 workers: about 68 s, 3% cheaper.
+weekly: 80 s on 4 workers. Keep 4 workers: 3 would take about 100 s and be no cheaper.
+
+No trial was saved. For one job in full, and to save its trial: tula --job NAME
+
+## Several jobs at once: a trial, a run that failed, and a job to try
+
+$ tula dearer crash other
+daily: Go back to 6 workers: the run on 5 took 78.0 s, over the 70.0 s limit, and cost 11% more.
+monthly: Can't tell: 1 Spark job(s) failed: the application aborted, or went on without their results.
 weekly: 80 s on 4 workers. Keep 4 workers: 3 would take about 100 s and be no cheaper.
 
 No trial was saved. For one job in full, and to save its trial: tula --job NAME
@@ -501,6 +623,25 @@ daily: 60 s on 6 workers. Keep 6 workers: 5 was tried on <today> and cost 11% mo
 weekly: 80 s on 4 workers. Keep 4 workers: 3 would take about 100 s and be no cheaper.
 
 1 forecast checked: 13% off on average, 0 inside the range.
+
+For one job in full: tula --job NAME
+
+## The record of a trial whose log had no end
+
+$ tula
+daily: 60 s on 6 workers. Keep 6 workers: 5 was tried on <today> and left a log with no end. To try it again: tula --job daily --retry.
+  <today>  6 → 5 workers, went back: its log has no end (forecast 68 s, limit 70.0 s)
+
+For one job in full: tula --job NAME
+
+## The record of a step that took four trials
+
+$ tula
+daily: 60 s on 6 workers. Keep 6 workers: 5 was tried on <today> and failed. To try it again: tula --job daily --retry.
+  <today>  6 → 5 workers, can't tell: took 72.0 s on 10% more input (forecast 68 s, limit 70.0 s)
+  <today>  6 → 5 workers, can't tell: its executor memory and Spark version changed (forecast 68 s, limit 70.0 s)
+  <today>  6 → 5 workers, can't tell: its log can't be trusted (forecast 68 s, limit 70.0 s)
+  <today>  6 → 5 workers, went back: it failed (forecast 68 s, limit 70.0 s)
 
 For one job in full: tula --job NAME
 

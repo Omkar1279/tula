@@ -79,8 +79,8 @@ A slot is idle when no task runs on it. For every moment that a slot was idle, t
 | Too few tasks | The running stages have fewer tasks than there are slots |
 | Last tasks finishing | None of the above |
 
-The biggest is always shown. From 30% of the time it comes first, because then the number of workers isn't the main
-problem.
+The biggest is shown, unless it would be 0%. From 30% of the time it comes first, because then the number of workers
+isn't the main problem.
 
 ## The settings for a trial
 

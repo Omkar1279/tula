@@ -10,13 +10,15 @@ same WorkloadProfile from the result as from the raw log, so nothing the estimat
     uv run python examples/demo/sanitize.py RAW_LOG OUTPUT_FILE
 
 RAW_LOG is a plain, zstd or rolling (eventlog_v2_*) log. The published demo logs were sanitized from separately stored
-benchmark event logs."""
+benchmark event logs.
+"""
 
 import json
 import sys
 from pathlib import Path
 
 from tula import spark
+from tula.events import find_logs, read_lines
 
 SETTINGS = {  # every setting tula.spark needs for a run on CPUs; the rest can hold hosts, paths, buckets and secrets
     "spark.default.parallelism",
@@ -83,7 +85,7 @@ def keep(value: dict, spec) -> dict:
 
 def sanitize(files: list[Path]) -> list[str]:
     hosts, lines = {}, []
-    for line in spark._lines(files):
+    for line in read_lines(files):
         if not line.startswith(_WANTED):
             continue
         event = json.loads(line)
@@ -103,7 +105,7 @@ def sanitize(files: list[Path]) -> list[str]:
 
 if __name__ == "__main__":
     raw, out = Path(sys.argv[1]), Path(sys.argv[2])
-    (files,), _ = spark.find_logs([raw])
+    (files,), _ = find_logs([raw])
     text = "".join(sanitize(files))
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(text)

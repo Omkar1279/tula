@@ -1,17 +1,26 @@
 """The demo, examples/demo: its two logs are published grid runs holding only what Tula reads, replaying the trial moves
 its clock and nothing else, and its README's commands run twice without touching another history. The transcript is in
-fixtures/expected/demo.txt: set TULA_REGEN=1 after a deliberate change and review the diff."""
+fixtures/expected/demo.txt: set TULA_REGEN=1 after a deliberate change and review the diff.
+"""
 
-import contextlib, hashlib, io, json, os, re, runpy, shutil
+import contextlib
+import hashlib
+import io
+import json
+import os
+import re
+import runpy
+import shutil
+import sys
 from pathlib import Path
+from unittest import mock
 
 from msgspec.structs import replace
 from typer.testing import CliRunner
 
+from samples import FIXTURES, ROOT, published
 from tula import spark
 from tula.cli import app
-
-from samples import FIXTURES, ROOT, published
 
 DEMO = ROOT / "examples/demo"
 GRID = {p.app_id: p for p in published("dataproc-grid-n2")}
@@ -45,7 +54,8 @@ def strings(value):
 
 def test_the_demo_logs_hold_only_what_tula_reads():
     """The fields sanitize.py keeps, the Spark settings tula.spark reads and nothing else; no free text: every string is
-    an event name, the Spark version, the job, an id, an anonymous host, a task's success or a setting's value."""
+    an event name, the Spark version, the job, an id, an anonymous host, a task's success or a setting's value.
+    """
     for log in LOGS:
         text = log.read_text()
         assert not re.search(
@@ -71,14 +81,15 @@ def demo_copy(tmp_path) -> Path:
 
 
 def replay(demo: Path) -> str:
-    with contextlib.redirect_stdout(out := io.StringIO()):
+    with contextlib.redirect_stdout(out := io.StringIO()), mock.patch.object(sys, "argv", ["replay_trial.py"]):
         runpy.run_path(str(demo / "replay_trial.py"), run_name="__main__")
     return out.getvalue()
 
 
 def test_replaying_the_trial_moves_its_clock_and_nothing_else(tmp_path):
     """One constant is added to every absolute time, so the run starts at the next whole second; Tula reads the same
-    profile but for its start, and every line keeps its place, its event and every other value."""
+    profile but for its start, and every line keeps its place, its event and every other value.
+    """
     demo = demo_copy(tmp_path)
     (log,) = demo.glob("logs/trial/application_*")
     replay(demo)
@@ -134,7 +145,8 @@ def transcript(demo: Path) -> str:
 
 def test_the_demo_runs_twice_without_touching_another_history(tmp_path, monkeypatch):
     """The first log, the trial, the record, and the trial's log again. Deleting demo.db starts over, and the second run
-    prints the same."""
+    prints the same.
+    """
     demo = demo_copy(tmp_path)
     mine = {p: sha(p) for p in (tmp_path / "tula.toml", tmp_path / "tula.db")}
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
