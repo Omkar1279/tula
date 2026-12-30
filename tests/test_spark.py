@@ -1,4 +1,4 @@
-"""Profiles and settings, on real Spark 3.5 and 4.x event logs (made by fixtures/make_eventlogs.py)."""
+"""Profiles and settings, on real Spark 3.5 and 4.x event logs (made by scripts/make_eventlogs.py)."""
 
 import json
 import os

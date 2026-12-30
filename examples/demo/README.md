@@ -24,7 +24,7 @@ recorded. Without that list the first answer is one step down, 5 workers.
 ## Where the logs come from
 
 Both are runs of `grid_shuffle`, a synthetic job, on Google Cloud Dataproc on 18 December 2026. They are two of the
-[published benchmark runs](../../benchmarks/README.md), chosen because the trial worked. [`sanitize.py`](sanitize.py)
+[published benchmark runs](../../benchmarks/README.md), chosen because the trial worked. [`sanitize.py`](../../scripts/sanitize.py)
 reduced them to the fields Tula reads: no SQL, paths, host names or user names. A trial has to start after its
 suggestion, so [`replay_trial.py`](replay_trial.py) moves every time in the second log by one constant. Durations and
 the order of events stay as recorded.

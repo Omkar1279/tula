@@ -1,9 +1,7 @@
 """The records everything else passes around: what a run did, and what Tula expects of the next one."""
 
-import tomllib
 import uuid
 from datetime import UTC, datetime
-from importlib.resources import files
 from pathlib import Path
 from typing import Annotated
 
@@ -20,11 +18,6 @@ DEFAULTS = {
     "overhead_factor": 0.1,
 }
 RESERVED_MEMORY, MIN_OVERHEAD = 300 * 2**20, 384 * 2**20  # per executor heap; minimum memory overhead
-
-
-def data(name: str) -> dict:
-    """A bundled data file (how clouds bill, or fitted constants), each recording its source and date."""
-    return tomllib.loads(files("tula").joinpath(f"data/{name}.toml").read_text())
 
 
 class Config(msgspec.Struct, frozen=True, kw_only=True):
