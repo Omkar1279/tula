@@ -5,11 +5,10 @@ import runpy
 import pytest
 from msgspec.structs import replace
 
+from samples import ROOT, event_log, example, prices
 from tula import spark
 from tula.cost import Billing
 from tula.decision import decide
-
-from samples import ROOT, event_log, example, prices
 
 margin = 0.283  # of the demo's kind of job
 
@@ -26,7 +25,7 @@ def test_a_step_that_costs_less_at_the_slow_end_is_tried():
 def parallel(tmp_path):
     """60 s on 4 workers with every slot busy, so 2 workers take twice as long."""
     p = spark.collect([event_log(tmp_path / "log", alone_s=0, workers=4)])
-    return replace(p, config=replace(p.config, instance_type="n2-standard-4"))
+    return p.with_config(instance_type="n2-standard-4")
 
 
 def test_a_step_that_costs_more_is_not(parallel):
@@ -82,7 +81,8 @@ def test_the_order_of_the_runs_does_not_matter():
 
 def test_every_step_it_would_have_suggested_on_the_published_runs_was_cheaper():
     """benchmarks/replay.py: 34 steps between runs that both happened. It doesn't show that Tula refuses a dearer step,
-    because on these jobs a smaller cluster always cost less."""
+    because on these jobs a smaller cluster always cost less.
+    """
     found = runpy.run_path(str(ROOT / "benchmarks/replay.py"))["steps"]()
     tried = [(d, took, saved) for _, d, took, saved in found if d.tries]
     assert (len(found), len(tried)) == (34, 34) and all(saved > 0 for *_, saved in tried)

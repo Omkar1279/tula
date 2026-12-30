@@ -26,7 +26,8 @@ hold.
 1. **Open an issue first** if the change is more than a small fix. For a bug, include the command, what you expected and
    what you got.
 2. **Work on a branch**, and keep it to one change. Add a test that fails without it.
-3. **Run the checks** that CI runs:
+3. **Run the checks.** CI runs these too, and also tests the plugin template, Python 3.14 and the oldest dependencies
+   that `pyproject.toml` allows:
 
    ```sh
    uv run --frozen pytest -q

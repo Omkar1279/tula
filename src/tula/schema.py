@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Annotated
 
 import msgspec
+from msgspec.structs import replace
 
 # Spark's defaults for the settings Tula reads, used when a run's log doesn't set them (the log records only what was
 # set), and two fixed sizes in Spark's memory manager that aren't settings.
@@ -39,13 +40,17 @@ class Config(msgspec.Struct, frozen=True, kw_only=True):
     shuffle_partition_bytes: int
 
     @property
+    def slots_per_worker(self) -> int:
+        """The tasks a worker can run at once."""
+        return self.executors_per_node * self.cores_per_executor
+
+    @property
     def slots(self) -> int:
-        """The tasks the cluster can run at once."""
-        return self.workers * self.executors_per_node * self.cores_per_executor
+        return self.workers * self.slots_per_worker
 
 
 # A skewed partition, by Spark AQE's defaults (spark.sql.adaptive.skewJoin.skewedPartitionFactor and
-# skewedPartitionThresholdInBytes); Tula uses them to name a workload class, so they don't follow a run's settings.
+# skewedPartitionThresholdInBytes); Tula uses them to name a kind of work, so they don't follow a run's settings.
 SKEW_FACTOR, SKEW_MIN_BYTES = 5.0, 256 * 2**20
 SHUFFLE_HEAVY = 0.1  # shuffle bytes per input byte from which a job is shuffle-heavy
 
@@ -94,28 +99,32 @@ class WorkloadProfile(msgspec.Struct, kw_only=True):
     ending: str = "finished"  # or 'failed': a Spark job or query did; 'cut': the log has no end
     slot_time: dict[str, float] = {}  # share of slot time that was busy, and that sat idle for each cause
 
-    def shape(self, skew_factor=SKEW_FACTOR, skew_min_bytes=SKEW_MIN_BYTES, shuffle_ratio=SHUFFLE_HEAVY) -> dict:
-        """Workload shape and class. The thresholds are starting values to revisit on real logs.
+    @property
+    def spark(self) -> dict:
+        """What spark.py keeps beside the fields above. Empty when another collector read the run."""
+        return self.extensions.get("spark", {})
 
-        Skewed: a shuffle stage whose largest partition is over `skew_factor` x its median and over
-        `skew_min_bytes`, Spark AQE's defaults for a skewed join partition. Otherwise shuffle-heavy when the
-        job writes at least `shuffle_ratio` shuffle bytes per input byte, else narrow.
+    @property
+    def shuffle_ratio(self) -> float:
+        """Shuffle bytes written per input byte; 0 when the log has no input size."""
+        return sum(s.shuffle_write_bytes for s in self.stages) / self.input_bytes if self.input_bytes else 0.0
+
+    @property
+    def kind(self) -> str:
+        """The kind of work: skewed when the largest partition of a shuffle stage is over SKEW_FACTOR x the median one
+        and over SKEW_MIN_BYTES, else shuffle-heavy or narrow.
         """
-        shuffled = [s for s in self.stages if s.shuffle_read_bytes and s.tasks_done]
-        ratio = sum(s.shuffle_write_bytes for s in self.stages) / self.input_bytes if self.input_bytes else 0.0
-        # (largest / median partition, largest partition bytes)
-        skews = [
-            (d[-1] / d[5] if d[5] else float("inf"), d[-1] * (s.input_bytes + s.shuffle_read_bytes) / s.tasks_done)
-            for s in shuffled
-            if (d := s.size_deciles)
-        ]
-        skewed = any(r > skew_factor and size > skew_min_bytes for r, size in skews)
-        return {
-            "class": "skewed" if skewed else "shuffle-heavy" if ratio >= shuffle_ratio else "narrow",
-            "shuffle_ratio": round(ratio, 3),
-            "shuffle_stages": len(shuffled),
-            "worst_skew": round(max((r for r, _ in skews), default=0.0), 1),
-        }
+        for s in self.stages:
+            if s.shuffle_read_bytes and s.tasks_done and s.size_deciles:
+                median, largest = s.size_deciles[5], s.size_deciles[-1]
+                mean_bytes = (s.input_bytes + s.shuffle_read_bytes) / s.tasks_done
+                if largest > SKEW_FACTOR * median and largest * mean_bytes > SKEW_MIN_BYTES:
+                    return "skewed"
+        return "shuffle-heavy" if self.shuffle_ratio >= SHUFFLE_HEAVY else "narrow"
+
+    def with_config(self, **changed) -> "WorkloadProfile":
+        """This run with these fields of its config changed."""
+        return replace(self, config=replace(self.config, **changed))
 
 
 Workers = Annotated[int, msgspec.Meta(ge=1)]
@@ -161,7 +170,8 @@ class Terms(msgspec.Struct, frozen=True, kw_only=True):
     minimum_s: float  # the least that is billed
 
 
-now = lambda: datetime.now(UTC).isoformat(timespec="seconds")
+def now() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds")
 
 
 class Prediction(msgspec.Struct, kw_only=True, omit_defaults=True):
@@ -184,7 +194,10 @@ class Prediction(msgspec.Struct, kw_only=True, omit_defaults=True):
 
     def saving(self, seconds: float) -> float:
         """What a run this long saves, as a share of the cost before, on the terms the suggestion was made on."""
-        billed = lambda t: max(t + self.terms.overhead_s, self.terms.minimum_s)
+
+        def billed(t: float) -> float:
+            return max(t + self.terms.overhead_s, self.terms.minimum_s)
+
         return 1 - billed(seconds) / billed(self.break_even_s)
 
     @property

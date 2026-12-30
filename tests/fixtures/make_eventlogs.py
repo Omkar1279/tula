@@ -10,7 +10,8 @@ Each Spark version keeps its own event-log defaults: 3.5 writes single uncompres
 import sys
 import tempfile
 
-from pyspark.sql import SparkSession, functions as F
+from pyspark.sql import SparkSession
+from pyspark.sql import functions as F  # noqa: N812  the name PySpark's own guide uses
 
 out, data = sys.argv[1], tempfile.mkdtemp()
 

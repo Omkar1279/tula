@@ -4,8 +4,8 @@ import importlib.util
 
 import pytest
 
-from tula import plugins, testing
 from samples import LOGS, ROOT, p
+from tula import plugins, testing
 
 EXAMPLE = ROOT / "examples/plugin-template/tula_example_prices.py"
 
@@ -21,7 +21,8 @@ def test_first_party_plugins_load_through_entry_points():
 
 def test_every_bundled_price_list_meets_the_contract():
     """Each region of each cloud, so that a refresh by scripts/update_prices.py can't ship an empty or broken list. The
-    shortest, gcp-europe-west5, had 89 machine types on Dec 27, 2026."""
+    shortest, gcp-europe-west5, had 89 machine types on Dec 27, 2026.
+    """
     provider = plugins.load("prices", "list")
     for path in (ROOT / "src/tula/data/prices").glob("*.csv"):
         for region in path.read_text().partition("\n")[0].split(",")[3:]:

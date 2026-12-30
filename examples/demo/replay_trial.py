@@ -28,7 +28,7 @@ def shift(event, by: int):
 def main() -> None:
     parser = argparse.ArgumentParser(description="Shift the recorded trial into a new output folder")
     parser.add_argument("--output", type=Path, default=HERE / "work/trial")
-    args, _ = parser.parse_known_args()
+    args = parser.parse_args()
     (log,) = (HERE / "logs/trial").glob("application_*")
     events = [json.loads(line) for line in log.read_text().splitlines()]
     start = next(e["Timestamp"] for e in events if e["Event"] == "SparkListenerApplicationStart")
@@ -36,7 +36,10 @@ def main() -> None:
     out = args.output / log.name
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text("".join(json.dumps(shift(e, by), separators=(",", ":")) + "\n" for e in events))
-    when = lambda ms: datetime.fromtimestamp(ms / 1000, UTC).isoformat(timespec="seconds")
+
+    def when(ms):
+        return datetime.fromtimestamp(ms / 1000, UTC).isoformat(timespec="seconds")
+
     shown = out.relative_to(HERE) if out.is_relative_to(HERE) else out
     print(
         f"wrote {shown}: the recorded run {log.name}, every time moved {by / 86400000:+.2f} days, from "

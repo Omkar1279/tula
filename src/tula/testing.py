@@ -9,7 +9,8 @@ from .schema import WorkloadProfile
 
 def check_price_provider(provider, name: str) -> None:
     """Prices have a source, a currency, billing and platform terms, and positive vCPUs, memory and hourly price per
-    machine."""
+    machine.
+    """
     p = provider.prices(name)
     assert p["source"] and p["currency"] and p["minimum_seconds"] >= 0 and p["platform_fee_per_vcpu_hour"] >= 0
     assert p["min_workers"] >= 1 and p["master_nodes"] >= 0

@@ -392,7 +392,7 @@ wheels = [
 
 [[package]]
 name = "tula"
-version = "0.1.0"
+version = "0.1.1"
 source = { editable = "." }
 dependencies = [
     { name = "msgspec" },
@@ -408,9 +408,9 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "msgspec", specifier = ">=0.19" },
+    { name = "msgspec", specifier = ">=0.21" },
     { name = "numpy", specifier = ">=1.26" },
-    { name = "typer", specifier = ">=0.12" },
+    { name = "typer", specifier = ">=0.15.4" },
     { name = "zstandard", specifier = ">=0.22" },
 ]
 

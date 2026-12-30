@@ -3,7 +3,8 @@ happened on the smaller cluster.
 
     uv run --frozen python benchmarks/replay.py
 
-It prints one line per step down, and it exits with an error if a step that Tula suggested cost more."""
+It prints one line per step down, and it exits with an error if a step that Tula suggested cost more.
+"""
 
 from collections import defaultdict
 from itertools import pairwise
@@ -21,7 +22,8 @@ HERE = Path(__file__).parent
 
 def steps() -> list[tuple[str, Decision, float, float]]:
     """(job, Tula's decision, the runtime there really was, what it saved) for each worker count and the next smaller
-    one that ran, with everything else the same."""
+    one that ran, with everything else the same.
+    """
     groups = defaultdict(lambda: defaultdict(list))
     for name in ("dataproc-grid-n2", "dataproc-allocation-n2"):
         for p in msgspec.json.decode((HERE / f"{name}.json").read_bytes(), type=list[WorkloadProfile]):

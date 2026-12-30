@@ -1,19 +1,22 @@
 """What a run costs (docs/model.md#cost): each way of billing, break-even in floats and in exact fractions, machines
-counted when there is no price, and the bundled price lists."""
+counted when there is no price, and the bundled price lists.
+"""
 
 from fractions import Fraction
 
 import pytest
 from msgspec.structs import replace
 
-from tula.cost import Billing, ListPrices, break_even, cost, counted, current_cost, default_prices, rate, terms
-
 from samples import example, four, p, prices
+from tula.cost import Billing, ListPrices, break_even, cost, counted, current_cost, default_prices, rate, terms
 
 WINDOW, LIFECYCLE = Billing(), Billing("lifecycle", overhead_s=275.0)
 NODE = 0.194236 + 4 * 0.01  # n2-standard-4 per hour, with the Dataproc fee on its 4 vCPUs
 six, T0 = example.config, example.runtime_s  # the demo's baseline: 6 workers, 45.194 s
-at = lambda n: replace(six, workers=n)
+
+
+def at(n):
+    return replace(six, workers=n)
 
 
 def test_worked_example():
@@ -85,7 +88,8 @@ def test_without_a_price_machines_are_counted(machine):
 def test_break_even_exactly(b):
     """In exact fractions, through the same code: the cost at T_be is C0, a rational epsilon either side is cheaper or
     dearer, and T_be is the closed form ((N0 + r)(T0 + overhead) / (N + r)) − overhead, with r = master / worker
-    price."""
+    price.
+    """
     q = {
         **prices,
         "minimum_seconds": Fraction(60),
@@ -134,7 +138,8 @@ def test_terms_name_the_prices_by_their_values():
 
 def test_list_prices_of_the_three_clouds():
     """Prices checked by hand on Dec 27, 2026 against each cloud's own price list: EC2's 0.192 plus EMR's 0.048, Azure's
-    Linux price and Compute Engine's. The Dataproc fee is per vCPU, so it stays apart from the machine's price."""
+    Linux price and Compute Engine's. The Dataproc fee is per vCPU, so it stays apart from the machine's price.
+    """
     for name, machine, shown in [
         ("aws-us-east-1", "m5.xlarge", (4, 16, 0.24)),
         ("azure-eastus", "Standard_D4s_v5", (4, 16, 0.192)),
